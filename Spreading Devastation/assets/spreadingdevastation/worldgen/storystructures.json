@@ -1,6 +1,6 @@
 {
     "schematicYOffsets": {
-        "story/spreadingdevastation:greatmachine": -3
+        "story/spreadingdevastation:greatmachine": -105
     },
     "structures": [
         {
@@ -10,6 +10,7 @@
             "schematics": ["story/greatmachine"],
             "placement": "surface",
             "UseWorldgenHeight": true,
+            "disableSurfaceTerrainBlending": true,
             "generateGrass": true,
             "dependsOnStructure": "spawn",
             "minSpawnDistX": 2500,
@@ -20,14 +21,14 @@
             "landformRadius": 200,
             "rockTypeRemapGroup": "underground",
             "skipGenerationCategories": {
-                "structures": 150,
-                "trees": 60,
-                "shrubs": 60,
-                "hotsprings": 200,
-                "pond": 150,
-                "patches": 30,
-                "rivulets": 30,
-                "caves": 60,
+                "structures": 250,
+                "trees": 130,
+                "shrubs": 110,
+                "hotsprings": 250,
+                "pond": 250,
+                "patches": 110,
+                "rivulets": 110,
+                "caves": 160,
                 "stalag": 0
             }
         }
