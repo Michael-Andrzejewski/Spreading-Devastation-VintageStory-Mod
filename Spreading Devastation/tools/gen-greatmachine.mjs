@@ -4,11 +4,15 @@
 // The geometry is ported 1:1 from the Building Commands design tool
 // (vs-building-commands/tools/gen-beacondungeon.mjs, seed 0xBEAC0). Same
 // random stream, same layout. Two deliberate differences:
-//   1. The above-ground spire is vertically compressed (blades top out 117
-//      blocks above the plaza instead of 158) so the whole structure fits
-//      under the default 256 world height. The plaza deck sits at terrain
-//      height via UseWorldgenHeight + the -105 schematicYOffsets entry, so
-//      the top lands around world y 233 on a default world.
+//   1. TWO schematics are emitted from the same body: greatmachine.json
+//      with a compressed spire (blades +117 above the plaza, beam +121)
+//      that fits under the default 256 world height, and
+//      greatmachine-tall.json with the original full-height profile
+//      (blades +158, beam +163) for taller worlds. The mod picks one at
+//      world load based on available headroom; see
+//      ApplyGreatMachineHeightVariant in SpreadingDevastationModSystem.cs.
+//      The plaza deck sits at terrain height via UseWorldgenHeight + the
+//      -105 schematicYOffsets entries.
 //   2. Building Commands runtime directives are baked into real blocks:
 //      lootchest -> loot vessels, ingots -> metal-parts piles, scatter ->
 //      settled debris columns, creative lights -> spreadingdevastation:beaconlight.
@@ -30,14 +34,17 @@
 //   y84..93   ring level C: corridor ring r20..24 + 8 rooms + 4 grand halls
 //   y61..104  central shaft (r~13) with spiral ramp around the machine spine
 //   y103..105 surface plaza disc r48, colonnade ring, central atrium
-//   y106..223 twin curved energy-sword blades with glowing inner edges
-//   y122..226 beacon beam rising from the spine cap between them
+//   y106..    twin curved energy-sword blades with glowing inner edges,
+//             beacon beam between them (short: blades to 223, beam to 226;
+//             tall: blades to 264, beam to 268)
 //
 // Outputs:
 //   1. assets/spreadingdevastation/worldgen/schematics/story/greatmachine.json
+//      and greatmachine-tall.json
 //   2. optional viewer previews: pass a base path as argv[2] to write
-//      <base>.txt (full) and <base>-cut.txt (z<0 removed) as setblock
-//      scripts for the Building Commands three.js viewer.
+//      <base>.txt / <base>-cut.txt (short) and <base>-tall.txt /
+//      <base>-tall-cut.txt as setblock scripts for the Building Commands
+//      three.js viewer (cut = z<0 removed).
 //
 // Run from the project folder:  node tools/gen-greatmachine.mjs [previewBase]
 
@@ -82,10 +89,10 @@ const brickMat = () => (chance(0.65) ? BRICK_A : chance(0.7) ? BRICK_C : STONE);
 const NONSOLID = new Set(GROWTHS);
 
 // ── voxel model ──────────────────────────────────────────────────────────
-// Model coords: x,z in [-85, 85], y in [0, 226]; deck (terrain level) = y105.
+// Model coords: x,z in [-85, 85], y in [0, 268]; deck (terrain level) = y105.
 const HALF = 85;
 const DECK = 105;
-const MAXY = 226;
+const MAXY = 268;
 const blocks = new Map(); // "x,y,z" -> code ('air' = carved interior)
 const kk = (x, y, z) => x + ',' + y + ',' + z;
 
@@ -591,11 +598,10 @@ annulus(124, 0, 13.5, MET_P);
 for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     fill(dx * 11 - Math.abs(dz) * 2, 106, dz * 11 - Math.abs(dx) * 2, dx * 14 + Math.abs(dz) * 2, 112, dz * 14 + Math.abs(dx) * 2, 'air');
 }
-// spine cap and beacon focus inside the atrium
+// spine cap and beacon focus inside the atrium (the beam itself is emitted
+// per height variant below; it consumes no randomness so the stream matches)
 fill(-2, 117, -2, 2, 118, 2, MET_R);
 fill(-1, 119, -1, 1, 121, 1, GLOW);
-// the beacon beam, rising between the blades (overwrites one roof cell)
-fill(0, 122, 0, 0, 226, 0, GLOW);
 // plaza weathering
 for (let i = 0; i < 40; i++) {
     const a = rnd() * Math.PI * 2, r = 16 + rnd() * 28;
@@ -609,71 +615,95 @@ for (let i = 0; i < 40; i++) {
 sb(20, 106, -30, SKULL);
 
 // ── the blades ───────────────────────────────────────────────────────────
-// root pylons anchoring each blade into the plaza
+// root pylons anchoring each blade into the plaza (height-independent)
 for (const s of [1, -1]) {
     for (let y = 96; y <= 105; y++) {
         const g = Math.floor((y - 96) / 3);
         fill(s * 16 - (5 - g), y, -(8 - g), s * 16 + (5 - g), y, 8 - g, MET_R);
     }
 }
-// same normalized profile as the /build version, compressed to 117 blocks
-// of blade above the deck so the spire fits under 256 world height
-const BLADE_BASE = 106, BLADE_TOP = 223;
-for (let yy = BLADE_BASE; yy <= BLADE_TOP; yy++) {
-    const tt = (yy - BLADE_BASE) / (BLADE_TOP - BLADE_BASE);
-    const xc = (16 - 11 * tt) + 19 * Math.pow(Math.sin(Math.PI * tt), 1.2);
-    const th = Math.max(1, Math.round((6 - 4 * tt) / 2));       // half thickness in x
-    const hw = Math.max(1, Math.round((13 - 9 * tt) / 2));      // half width in z
-    const body = (yy % 10 < 2) ? MET_R : MET_P;
-    for (const s of [1, -1]) {
-        const cx = Math.round(s * xc);
-        fill(cx - th, yy, -hw, cx + th, yy, hw, body);
-        // glowing energy edge on the inner face
-        const inner = cx - s * (th + 1);
-        fill(inner, yy, -Math.max(1, hw - 1), inner, yy, Math.max(1, hw - 1), GLOW);
+
+// ── the spire, stamped per height variant ────────────────────────────────
+// Same normalized blade profile at either height; consumes no randomness,
+// so both variants share the identical body built above.
+const BLADE_BASE = 106;
+function withSpire(bladeTop, beamTop) {
+    const m = new Map(blocks);
+    const set = (x, y, z, code) => {
+        if (x < -HALF || x > HALF || z < -HALF || z > HALF || y < 0 || y > MAXY) {
+            throw new Error(`spire out of bounds: ${x},${y},${z} ${code}`);
+        }
+        m.set(kk(x, y, z), code);
+    };
+    // the beacon beam, rising from the spine cap between the blades
+    for (let y = 122; y <= beamTop; y++) set(0, y, 0, GLOW);
+    for (let yy = BLADE_BASE; yy <= bladeTop; yy++) {
+        const tt = (yy - BLADE_BASE) / (bladeTop - BLADE_BASE);
+        const xc = (16 - 11 * tt) + 19 * Math.pow(Math.sin(Math.PI * tt), 1.2);
+        const th = Math.max(1, Math.round((6 - 4 * tt) / 2));       // half thickness in x
+        const hw = Math.max(1, Math.round((13 - 9 * tt) / 2));      // half width in z
+        const body = (yy % 10 < 2) ? MET_R : MET_P;
+        for (const s of [1, -1]) {
+            const cx = Math.round(s * xc);
+            for (let x = cx - th; x <= cx + th; x++) {
+                for (let z = -hw; z <= hw; z++) set(x, yy, z, body);
+            }
+            // glowing energy edge on the inner face
+            const inner = cx - s * (th + 1);
+            const ghw = Math.max(1, hw - 1);
+            for (let z = -ghw; z <= ghw; z++) set(inner, yy, z, GLOW);
+        }
     }
+    return m;
 }
+const shortMap = withSpire(223, 226); // fits under the default 256 world height
+const tallMap = withSpire(264, 268);  // original full-height profile
 
 // ── emit BlockSchematic json ─────────────────────────────────────────────
-const codeIds = new Map();
-const blockCodes = {};
-let nextId = 1;
-function idFor(code) {
-    if (!codeIds.has(code)) { codeIds.set(code, nextId); blockCodes[String(nextId)] = code; nextId++; }
-    return codeIds.get(code);
+function emitSchematic(map, fileName) {
+    const codeIds = new Map();
+    const blockCodes = {};
+    let nextId = 1;
+    const idFor = (code) => {
+        if (!codeIds.has(code)) { codeIds.set(code, nextId); blockCodes[String(nextId)] = code; nextId++; }
+        return codeIds.get(code);
+    };
+    const indices = [];
+    const blockIds = [];
+    let maxY = 0, nAir = 0, nSolid = 0;
+    for (const [k, code] of map) {
+        const [x, y, z] = k.split(',').map(Number);
+        indices.push(((y << 20) | ((z + HALF) << 10) | (x + HALF)) >>> 0);
+        blockIds.push(idFor(code === 'air' ? 'game:air' : code));
+        if (y > maxY) maxY = y;
+        if (code === 'air') nAir++; else nSolid++;
+    }
+    const schematic = {
+        GameVersion: '1.22.0',
+        SizeX: 2 * HALF + 1,
+        SizeY: maxY + 1,
+        SizeZ: 2 * HALF + 1,
+        BlockCodes: blockCodes,
+        ItemCodes: {},
+        Indices: indices,
+        BlockIds: blockIds,
+        BlockEntities: {},
+        Entities: [],
+        ReplaceMode: 1,
+        EntranceRotation: -1
+    };
+    const outPath = join(root, 'assets', 'spreadingdevastation', 'worldgen', 'schematics', 'story', fileName);
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, JSON.stringify(schematic));
+    console.log(`${fileName}: ${nSolid} blocks + ${nAir} carved air, ${2 * HALF + 1}x${maxY + 1}x${2 * HALF + 1}, ${nextId - 1} block codes`);
+    return map;
 }
-const indices = [];
-const blockIds = [];
-let maxY = 0, nAir = 0, nSolid = 0;
-for (const [k, code] of blocks) {
-    const [x, y, z] = k.split(',').map(Number);
-    indices.push(((y << 20) | ((z + HALF) << 10) | (x + HALF)) >>> 0);
-    blockIds.push(idFor(code === 'air' ? 'game:air' : code));
-    if (y > maxY) maxY = y;
-    if (code === 'air') nAir++; else nSolid++;
-}
-const schematic = {
-    GameVersion: '1.22.0',
-    SizeX: 2 * HALF + 1,
-    SizeY: maxY + 1,
-    SizeZ: 2 * HALF + 1,
-    BlockCodes: blockCodes,
-    ItemCodes: {},
-    Indices: indices,
-    BlockIds: blockIds,
-    BlockEntities: {},
-    Entities: [],
-    ReplaceMode: 1,
-    EntranceRotation: -1
-};
-const outPath = join(root, 'assets', 'spreadingdevastation', 'worldgen', 'schematics', 'story', 'greatmachine.json');
-mkdirSync(dirname(outPath), { recursive: true });
-writeFileSync(outPath, JSON.stringify(schematic));
-console.log(`schematic: ${nSolid} blocks + ${nAir} carved air, ${2 * HALF + 1}x${maxY + 1}x${2 * HALF + 1}, ${nextId - 1} block codes -> ${outPath}`);
+emitSchematic(shortMap, 'greatmachine.json');
+emitSchematic(tallMap, 'greatmachine-tall.json');
 
-// per-code counts for sanity checking
+// per-code counts for sanity checking (short variant)
 const counts = new Map();
-for (const code of blocks.values()) counts.set(code, (counts.get(code) || 0) + 1);
+for (const code of shortMap.values()) counts.set(code, (counts.get(code) || 0) + 1);
 for (const [code, n] of [...counts.entries()].sort((a, b) => b[1] - a[1])) {
     console.log(`  ${String(n).padStart(8)}  ${code}`);
 }
@@ -681,16 +711,20 @@ for (const [code, n] of [...counts.entries()].sort((a, b) => b[1] - a[1])) {
 // ── optional viewer previews (Building Commands three.js viewer) ─────────
 const previewBase = process.argv[2];
 if (previewBase) {
-    const full = ['# Great Machine (Beacon) schematic preview, generated by gen-greatmachine.mjs, do not commit'];
-    const cut = ['# Great Machine (Beacon) schematic cutaway (z<0 removed), do not commit'];
-    for (const [k, code] of blocks) {
-        if (code === 'air') continue;
-        const [x, y, z] = k.split(',').map(Number);
-        const line = `setblock ~${x} ~${y} ~${z} ${code}`;
-        full.push(line);
-        if (z >= 0) cut.push(line);
-    }
-    writeFileSync(previewBase + '.txt', full.join('\n'));
-    writeFileSync(previewBase + '-cut.txt', cut.join('\n'));
-    console.log(`previews: ${previewBase}.txt (${full.length} lines), ${previewBase}-cut.txt (${cut.length} lines)`);
+    const writePreviews = (map, base, label) => {
+        const full = [`# Great Machine (${label}) schematic preview, generated by gen-greatmachine.mjs, do not commit`];
+        const cut = [`# Great Machine (${label}) schematic cutaway (z<0 removed), do not commit`];
+        for (const [k, code] of map) {
+            if (code === 'air') continue;
+            const [x, y, z] = k.split(',').map(Number);
+            const line = `setblock ~${x} ~${y} ~${z} ${code}`;
+            full.push(line);
+            if (z >= 0) cut.push(line);
+        }
+        writeFileSync(base + '.txt', full.join('\n'));
+        writeFileSync(base + '-cut.txt', cut.join('\n'));
+        console.log(`previews: ${base}.txt (${full.length} lines), ${base}-cut.txt (${cut.length} lines)`);
+    };
+    writePreviews(shortMap, previewBase, 'short spire');
+    writePreviews(tallMap, previewBase + '-tall', 'tall spire');
 }

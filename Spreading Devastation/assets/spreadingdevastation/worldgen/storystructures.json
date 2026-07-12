@@ -1,6 +1,7 @@
 {
     "schematicYOffsets": {
-        "story/spreadingdevastation:greatmachine": -105
+        "story/spreadingdevastation:greatmachine": -105,
+        "story/spreadingdevastation:greatmachine-tall": -105
     },
     "structures": [
         {

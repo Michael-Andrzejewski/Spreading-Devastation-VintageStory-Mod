@@ -1,13 +1,14 @@
-// Cross-checks the greatmachine.json schematic against the approved
-// Building Commands build script (examples/beacondungeon.txt). Both derive
-// from the same geometry and random seed, so every cell at or below the
-// plaza deck (model y <= 105) must match exactly once the runtime
-// directives are mapped:
+// Cross-checks the Great Machine schematics against the approved Building
+// Commands build script (examples/beacondungeon.txt). All derive from the
+// same geometry and random seed, so cells must match exactly once the
+// runtime directives are mapped:
 //   creativelight-43       -> spreadingdevastation:beaconlight
 //   lootchest <facing>     -> lootvessel (north=tool south=ore east=food west=forage)
 //   ingots                 -> game:metal-parts
 //   scatter                -> settled column (same algorithm as the generator)
-// Above y105 the spire is intentionally compressed, so only y <= 105 is diffed.
+// greatmachine-tall.json uses the original spire profile and is diffed at
+// EVERY height; greatmachine.json compresses the spire, so it is diffed at
+// y <= 105 (the deck) only.
 //
 // Run: node tools/verify-beacon-port.mjs <path-to-beacondungeon.txt>
 
@@ -69,35 +70,42 @@ for (const raw of readFileSync(bcScript, 'utf8').split(/\r?\n/)) {
     }
 }
 
-// ── load the schematic ───────────────────────────────────────────────────
-const sch = JSON.parse(readFileSync(join(root, 'assets', 'spreadingdevastation', 'worldgen', 'schematics', 'story', 'greatmachine.json'), 'utf8'));
-const HALF = (sch.SizeX - 1) / 2;
-const schMap = new Map();
-for (let i = 0; i < sch.Indices.length; i++) {
-    const idx = sch.Indices[i];
-    const x = (idx & 0x3FF) - HALF, z = ((idx >> 10) & 0x3FF) - HALF, y = (idx >> 20) & 0x3FF;
-    schMap.set(kk(x, y, z), sch.BlockCodes[String(sch.BlockIds[i])]);
+// ── diff a schematic against the reference map ───────────────────────────
+const mapCode = (c) => (c === 'game:creativelight-43' ? 'spreadingdevastation:beaconlight' : c === 'air' ? 'game:air' : c);
+function checkSchematic(fileName, maxRefY) {
+    const sch = JSON.parse(readFileSync(join(root, 'assets', 'spreadingdevastation', 'worldgen', 'schematics', 'story', fileName), 'utf8'));
+    const HALF = (sch.SizeX - 1) / 2;
+    const schMap = new Map();
+    for (let i = 0; i < sch.Indices.length; i++) {
+        const idx = sch.Indices[i];
+        const x = (idx & 0x3FF) - HALF, z = ((idx >> 10) & 0x3FF) - HALF, y = (idx >> 20) & 0x3FF;
+        schMap.set(kk(x, y, z), sch.BlockCodes[String(sch.BlockIds[i])]);
+    }
+    let mismatches = 0, checked = 0;
+    for (const [k, code] of ref) {
+        const y = Number(k.split(',')[1]);
+        if (y > maxRefY) continue;
+        checked++;
+        const want = mapCode(code);
+        const got = schMap.get(k);
+        if (got !== want) {
+            if (++mismatches <= 10) console.log(`${fileName} MISMATCH at ${k}: script=${want} schematic=${got ?? '(absent)'}`);
+        }
+    }
+    for (const [k, code] of schMap) {
+        const y = Number(k.split(',')[1]);
+        if (y > maxRefY) continue;
+        if (!ref.has(k)) {
+            if (++mismatches <= 10) console.log(`${fileName} EXTRA at ${k}: ${code}`);
+        }
+    }
+    console.log(`${fileName}: ${checked} reference cells checked at y<=${maxRefY}; ${mismatches} mismatches`);
+    return mismatches;
 }
 
-// ── diff at y <= DECK ────────────────────────────────────────────────────
-const mapCode = (c) => (c === 'game:creativelight-43' ? 'spreadingdevastation:beaconlight' : c === 'air' ? 'game:air' : c);
-let mismatches = 0, checked = 0;
-for (const [k, code] of ref) {
-    const y = Number(k.split(',')[1]);
-    if (y > DECK) continue;
-    checked++;
-    const want = mapCode(code);
-    const got = schMap.get(k);
-    if (got !== want) {
-        if (++mismatches <= 10) console.log(`MISMATCH at ${k}: script=${want} schematic=${got ?? '(absent)'}`);
-    }
-}
-for (const [k, code] of schMap) {
-    const y = Number(k.split(',')[1]);
-    if (y > DECK) continue;
-    if (!ref.has(k)) {
-        if (++mismatches <= 10) console.log(`EXTRA in schematic at ${k}: ${code}`);
-    }
-}
-console.log(`${checked} reference cells checked at y<=${DECK}; ${mismatches} mismatches`);
-process.exit(mismatches === 0 ? 0 : 1);
+// the tall schematic shares the full spire profile, so every height must match;
+// the short schematic diverges above the deck by design
+let bad = 0;
+bad += checkSchematic('greatmachine-tall.json', 1024);
+bad += checkSchematic('greatmachine.json', DECK);
+process.exit(bad === 0 ? 0 : 1);

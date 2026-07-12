@@ -555,6 +555,7 @@ namespace SpreadingDevastation
 
             // Save/load events
             api.Event.SaveGameLoaded += OnSaveGameLoading;
+            api.Event.SaveGameLoaded += ApplyGreatMachineHeightVariant;
             api.Event.GameWorldSave += OnSaveGameSaving;
 
             // Register commands using the modern ChatCommand API (with shorthand alias)
@@ -1124,6 +1125,68 @@ namespace SpreadingDevastation
                 pos.X + 0.5, pos.Y + 0.5, pos.Z + 0.5, null, false, 96f, 1f);
 
             sapi.Logger.Notification($"SpreadingDevastation: Great Machine core broken at {pos} by {playerName}. Devastation is now permanently disabled in this world.");
+        }
+
+        /// <summary>
+        /// Picks which Great Machine schematic this world uses, before the story
+        /// structure system reads worldgen/storystructures.json (that happens in
+        /// GenStoryStructures.InitWorldGen, after SaveGameLoaded). The structure
+        /// site is forced onto the "veryflat" landform, which keeps its surface
+        /// within a few blocks of sea level, so the deciding factor is the
+        /// world's headroom above sea level:
+        ///   - enough for the full spire (blades +158, beam +163 above the deck):
+        ///     use greatmachine-tall.json (any 384+ world qualifies)
+        ///   - enough for the compressed spire (+117/+121): keep the default
+        ///     greatmachine.json (default 256 worlds)
+        ///   - neither fits: remove the structure so worldgen cannot crash
+        ///     trying to place blocks above the world ceiling
+        /// </summary>
+        private static string pristineStoryStructuresJson;
+
+        private void ApplyGreatMachineHeightVariant()
+        {
+            try
+            {
+                IAsset asset = sapi.Assets.TryGet(new AssetLocation("spreadingdevastation", "worldgen/storystructures.json"));
+                if (asset == null)
+                {
+                    sapi.Logger.Warning("SpreadingDevastation: storystructures.json asset not found, cannot pick a Great Machine height variant");
+                    return;
+                }
+                if (pristineStoryStructuresJson == null) pristineStoryStructuresJson = asset.ToText();
+
+                int mapSizeY = sapi.WorldManager.MapSizeY;
+                int seaLevel = sapi.World.SeaLevel;
+                const int surfaceSlack = 12;    // veryflat surface sits at most a few blocks above sea level
+                const int tallAboveDeck = 164;  // greatmachine-tall.json: SizeY 269, plaza deck at y105
+                const int shortAboveDeck = 122; // greatmachine.json: SizeY 227, plaza deck at y105
+                int headroom = mapSizeY - (seaLevel + surfaceSlack);
+                string variant = headroom >= tallAboveDeck ? "tall" : headroom >= shortAboveDeck ? "short" : "none";
+
+                var json = Newtonsoft.Json.Linq.JObject.Parse(pristineStoryStructuresJson);
+                if (variant == "tall")
+                {
+                    json["structures"][0]["schematics"][0] = "story/greatmachine-tall";
+                }
+                else if (variant == "none")
+                {
+                    ((Newtonsoft.Json.Linq.JArray)json["structures"]).Clear();
+                }
+                asset.Data = System.Text.Encoding.UTF8.GetBytes(json.ToString());
+
+                if (variant == "none")
+                {
+                    sapi.Logger.Warning($"SpreadingDevastation: world height {mapSizeY} leaves too little room above sea level {seaLevel} for the Great Machine (needs about {seaLevel + surfaceSlack + shortAboveDeck}). The structure will not spawn in this world.");
+                }
+                else
+                {
+                    sapi.Logger.Notification($"SpreadingDevastation: Great Machine will use the {variant} spire schematic (world height {mapSizeY}, sea level {seaLevel}, headroom {headroom}).");
+                }
+            }
+            catch (Exception e)
+            {
+                sapi.Logger.Error("SpreadingDevastation: failed to pick a Great Machine height variant, keeping the default short schematic. " + e);
+            }
         }
 
         /// <summary>
