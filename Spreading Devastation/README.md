@@ -16,12 +16,13 @@ A Vintage Story mod that makes temporal rifts and manually-marked blocks spread 
 
 ## The Great Machine
 
-Somewhere in every world (about 2,500 to 4,000 blocks from the map center) stands the Great Machine, a ruined temporal engine on a circular plaza of devastated stone and corroded iron. It is placed exactly once per world through the game's story structure system, on newly generated chunks.
+Somewhere in every world (about 2,500 to 4,000 blocks from the map center) rises the Great Machine: a colossal ruined beacon whose twin curved blades and energy beam climb more than a hundred blocks above a circular plaza, with a 105-block-deep laboratory complex buried underneath. The dungeon holds a cylindrical machine vault, three ring levels of labs, archives and quarters, four grand halls, a deep engineering district of turbine halls, warehouses and boiler galleries, and a spiral shaft winding around the machine's spine up to the surface. It is placed exactly once per world through the game's story structure system, on newly generated chunks.
 
-- **Finding it**: Tattered maps to the Great Machine appear rarely (roughly 1 in 22) in the tool and ore loot vessels found in ruins. Hold the map and right-click to pin the location on your world map. Ruins added by other mods that use vanilla loot vessels can also drop the map.
-- **Ending the devastation**: At the heart of the structure sits the glowing **Machine Core**. Any player who breaks it silences the devastation across the whole world, permanently. The event is announced to everyone online and survives restarts.
+- **Finding it**: Tattered maps to the Great Machine appear rarely (roughly 1 in 22) in the tool and ore loot vessels found in ruins. Hold the map and right-click to pin the location on your world map. Ruins added by other mods that use vanilla loot vessels can also drop the map. You can hardly miss the structure itself once you are close: its glowing beam is visible from far away.
+- **Ending the devastation**: In the heart cage at the bottom of the machine vault sit four glowing **Machine Core** blocks. Any player who breaks one silences the devastation across the whole world, permanently. The event is announced to everyone online and survives restarts.
 - **Admin controls**: `/devastate machine status` shows whether the core is intact, `/devastate machine locate` prints its coordinates, and `/devastate machine restore` undoes the destruction and lets devastation spread again. While the core is destroyed, `/devastate start` refuses to run.
-- **Existing worlds**: the location is chosen the first time the world loads with this version installed. The structure only appears when the chunks at that spot generate for the first time, so on heavily explored maps it may land in an area you have not visited yet. Story locations ("loreContent") must be enabled in the world config.
+- **Existing worlds**: the location is chosen the first time the world loads with this version installed. The structure only appears when the chunks at that spot generate for the first time, so on heavily explored maps it may land in an area you have not visited yet. Story locations ("loreContent") must be enabled in the world config. Worlds that already generated the smaller 1.2.x Great Machine keep it; the beacon replaces it only where the location has not been generated yet.
+- **World height**: the structure needs the default world height (256) or taller. The spire tops out around 120 blocks above the terrain, so on custom worlds much shorter than 256 it cannot fit.
 
 ## Commands
 
