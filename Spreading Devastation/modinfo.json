@@ -10,8 +10,8 @@
         "prototype464 (Sounds)",
         "Auto_Yoba (Models)"
     ],
-    "description": "Manually marked blocks spread or heal devastation with customizable range and amount. Use /devastate add or /devastate heal to mark blocks. Use /devastate remove all to clear all sources.",
-    "version": "1.1.2",
+    "description": "Devastation spreads across the world from rifts, storms and marked blocks. Somewhere stands the Great Machine: find a map to it in ruin loot vessels, and break its core to end the devastation forever. Admins can tune everything with /devastate.",
+    "version": "1.2.0",
     "dependencies": {
         "game": "1.22.0"
     }
