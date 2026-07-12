@@ -4,6 +4,10 @@
     "blockdesc-miniriftward-copper": "A smaller, makeshift rift ward constructed from copper and temporal components. Provides 1/4 the protection radius of a full rift ward. Does not require fuel - always active when placed.",
     "blockhelp-miniriftward-copper": "Place to create a protective zone against temporal devastation. Protection radius: 32 blocks (1/4 of a standard rift ward).",
 
+    "item-locatormap-greatmachine": "Tattered map to the Great Machine",
+    "itemdesc-locatormap-greatmachine": "A ruined surveyor's map, marked with a spiraling engine far from civilization. Hold it and use it to add the location to your world map.",
+    "game:location-greatmachine": "The Great Machine",
+
     "block-machinecore": "Machine Core",
     "blockdesc-machinecore": "The still-beating heart of the Great Machine. It hums with a deep, wrong resonance. Breaking it will silence the devastation across the entire world, forever.",
     "handbook-machinecore-title": "The Great Machine",

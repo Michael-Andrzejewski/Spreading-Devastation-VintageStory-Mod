@@ -1,0 +1,16 @@
+[
+    {
+        "op": "addmerge",
+        "side": "Server",
+        "file": "game:blocktypes/clay/lootvessel.json",
+        "path": "/attributes/lootListByType/*-tool/-",
+        "value": { "type": "item", "chance": 0.08, "minQuantity": 1, "maxQuantity": 1, "codes": ["spreadingdevastation:locatormap-greatmachine"] }
+    },
+    {
+        "op": "addmerge",
+        "side": "Server",
+        "file": "game:blocktypes/clay/lootvessel.json",
+        "path": "/attributes/lootListByType/*-ore/-",
+        "value": { "type": "item", "chance": 0.08, "minQuantity": 1, "maxQuantity": 1, "codes": ["spreadingdevastation:locatormap-greatmachine"] }
+    }
+]
