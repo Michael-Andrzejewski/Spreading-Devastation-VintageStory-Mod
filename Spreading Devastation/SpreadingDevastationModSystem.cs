@@ -29,6 +29,7 @@ namespace SpreadingDevastation
         private Dictionary<long, DevastatedChunk> devastatedChunks; // Chunk-based devastation tracking
         private SpreadingDevastationConfig config;
         private bool isPaused = false; // When true, all devastation processing stops
+        private bool machineDestroyed = false; // When true, the Great Machine's core was broken and devastation stays off permanently
         private bool needsFrontierRebuild = false; // Flag to defer frontier rebuild until world is loaded
         private int nextSourceId = 1; // Counter for generating unique source IDs
         private int cleanupTickCounter = 0; // Counter for periodic cleanup
@@ -136,6 +137,9 @@ namespace SpreadingDevastation
         public override void Start(ICoreAPI api)
         {
             base.Start(api);
+
+            // Register the Great Machine core block (runs on both client and server)
+            api.RegisterBlockClass("BlockMachineCore", typeof(BlockMachineCore));
 
             // Register network channel and message types (runs on both client and server)
             api.Network
@@ -912,6 +916,11 @@ namespace SpreadingDevastation
                 byte[] pausedData = sapi.WorldManager.SaveGame.GetData("devastationPaused");
                 isPaused = pausedData == null ? false : SerializerUtil.Deserialize<bool>(pausedData);
 
+                // If the Great Machine's core was destroyed in this world, devastation stays off
+                byte[] machineData = sapi.WorldManager.SaveGame.GetData("greatMachineDestroyed");
+                machineDestroyed = machineData == null ? false : SerializerUtil.Deserialize<bool>(machineData);
+                if (machineDestroyed) isPaused = true;
+
                 byte[] nextIdData = sapi.WorldManager.SaveGame.GetData("devastationNextSourceId");
                 nextSourceId = nextIdData == null ? 1 : SerializerUtil.Deserialize<int>(nextIdData);
 
@@ -1029,6 +1038,7 @@ namespace SpreadingDevastation
                 totalBytes += sourcesBytes.Length;
 
                 sapi.WorldManager.SaveGame.StoreData("devastationPaused", SerializerUtil.Serialize(isPaused));
+                sapi.WorldManager.SaveGame.StoreData("greatMachineDestroyed", SerializerUtil.Serialize(machineDestroyed));
                 sapi.WorldManager.SaveGame.StoreData("devastationNextSourceId", SerializerUtil.Serialize(nextSourceId));
 
                 // Save devastated chunks as a list
@@ -1088,6 +1098,32 @@ namespace SpreadingDevastation
                 saveStopwatch.Stop();
                 sapi.Logger.Error($"SpreadingDevastation: Error saving data after {saveStopwatch.Elapsed.TotalMilliseconds:F1}ms: {ex}");
             }
+        }
+
+        /// <summary>
+        /// Called by BlockMachineCore when a Great Machine core block is broken (server side).
+        /// Permanently stops all devastation spread in this world and announces it.
+        /// Admins can undo this with /devastate machine restore.
+        /// </summary>
+        public void OnMachineCoreBroken(BlockPos pos, IPlayer byPlayer)
+        {
+            if (sapi == null || machineDestroyed) return;
+
+            machineDestroyed = true;
+            isPaused = true;
+
+            // Persist immediately so a crash before the next world save cannot lose the event
+            sapi.WorldManager.SaveGame.StoreData("greatMachineDestroyed", SerializerUtil.Serialize(true));
+            sapi.WorldManager.SaveGame.StoreData("devastationPaused", SerializerUtil.Serialize(true));
+
+            string playerName = byPlayer?.PlayerName ?? "Someone";
+            sapi.BroadcastMessageToAllGroups(
+                $"{playerName} has shattered the core of the Great Machine. A deep shudder rolls across the land, and the devastation falls still.",
+                EnumChatType.Notification);
+            sapi.World.PlaySoundAt(new AssetLocation("game:sounds/effect/deepbell"),
+                pos.X + 0.5, pos.Y + 0.5, pos.Z + 0.5, null, false, 96f, 1f);
+
+            sapi.Logger.Notification($"SpreadingDevastation: Great Machine core broken at {pos} by {playerName}. Devastation is now permanently disabled in this world.");
         }
 
         /// <summary>
@@ -2499,6 +2535,10 @@ namespace SpreadingDevastation
         {
             devastatedBlock = "";
             regeneratesTo = "";
+
+            // Never convert this mod's own blocks (machine core, mini rift wards).
+            // The machine core in particular must only disappear via a player breaking it.
+            if (block.Code.Domain == "spreadingdevastation") return false;
 
             // Determine what this block should become when devastated
             string path = block.Code.Path;

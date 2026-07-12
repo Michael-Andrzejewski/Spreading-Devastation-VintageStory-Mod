@@ -7,6 +7,8 @@ using Vintagestory.API.Common.Entities;
 using Vintagestory.API.Config;
 using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
+using Vintagestory.API.Util;
+using Vintagestory.GameContent;
 
 namespace SpreadingDevastation
 {
@@ -90,7 +92,15 @@ namespace SpreadingDevastation
                 .EndSubCommand()
                 .BeginSubCommand("start")
                     .WithDescription("Resume devastation spreading")
-                    .HandleWith(args => { isPaused = false; return TextCommandResult.Success("Devastation spreading STARTED."); })
+                    .HandleWith(args => {
+                        if (machineDestroyed) return TextCommandResult.Error("The Great Machine's core has been destroyed, so devastation stays off. Use '/devastate machine restore' to bring it back.");
+                        isPaused = false; return TextCommandResult.Success("Devastation spreading STARTED.");
+                    })
+                .EndSubCommand()
+                .BeginSubCommand("machine")
+                    .WithDescription("Great Machine info and admin controls (status, locate, restore)")
+                    .WithArgs(api.ChatCommands.Parsers.OptionalWord("action"))
+                    .HandleWith(HandleMachineCommand)
                 .EndSubCommand()
                 .BeginSubCommand("status")
                     .WithDescription("Show current devastation status")
@@ -2236,6 +2246,58 @@ namespace SpreadingDevastation
             return TextCommandResult.Success($"Minimum Y level for new sources set to {config.MinYLevel}");
         }
 
+        /// <summary>
+        /// Handles /devastate machine [status|locate|restore].
+        /// The Great Machine is the once-per-world story structure whose core block,
+        /// when broken by a player, permanently stops all devastation spread.
+        /// </summary>
+        private TextCommandResult HandleMachineCommand(TextCommandCallingArgs args)
+        {
+            string action = (args.Parsers[0].GetValue() as string)?.ToLowerInvariant();
+
+            switch (action)
+            {
+                case null:
+                case "":
+                case "status":
+                {
+                    string state = machineDestroyed
+                        ? "DESTROYED. Devastation is permanently stopped in this world."
+                        : "intact. Devastation behaves normally.";
+                    return TextCommandResult.Success($"Great Machine core: {state}");
+                }
+
+                case "locate":
+                {
+                    var storySys = sapi.ModLoader.GetModSystem<GenStoryStructures>();
+                    var loc = storySys?.Structures?.Get("greatmachine");
+                    if (loc == null)
+                    {
+                        return TextCommandResult.Error("No Great Machine location exists in this world. The spot is chosen the first time the world loads with this mod installed, and story locations must be enabled in the world config.");
+                    }
+                    BlockPos center = loc.CenterPos;
+                    string generated = loc.DidGenerate ? "yes" : "not yet (its chunks have not been generated)";
+                    return TextCommandResult.Success($"Great Machine center: {center.X}, {center.Y}, {center.Z} (absolute coordinates). Placed in the world: {generated}. Teleport there with /wgen story tp greatmachine");
+                }
+
+                case "restore":
+                {
+                    if (!machineDestroyed) return TextCommandResult.Success("The Great Machine is already intact.");
+                    machineDestroyed = false;
+                    isPaused = false;
+                    sapi.WorldManager.SaveGame.StoreData("greatMachineDestroyed", SerializerUtil.Serialize(false));
+                    sapi.WorldManager.SaveGame.StoreData("devastationPaused", SerializerUtil.Serialize(false));
+                    sapi.BroadcastMessageToAllGroups(
+                        "Distant gears grind back into motion. The Great Machine lives again, and the devastation stirs once more.",
+                        EnumChatType.Notification);
+                    return TextCommandResult.Success("Great Machine restored and devastation spreading resumed. Note: this does not place the core block back in the structure. Use /devastate machine locate to find it.");
+                }
+
+                default:
+                    return TextCommandResult.Error("Unknown action. Use: /devastate machine [status|locate|restore]");
+            }
+        }
+
         private TextCommandResult HandleStatusCommand(TextCommandCallingArgs args)
         {
             string statusText = isPaused ? "PAUSED" : "RUNNING";
@@ -2244,7 +2306,7 @@ namespace SpreadingDevastation
 
             var lines = new List<string>
             {
-                $"Devastation status: {statusText}",
+                $"Devastation status: {statusText}" + (machineDestroyed ? " (Great Machine core destroyed, permanently off)" : ""),
                 $"Speed multiplier: {config.SpeedMultiplier:F2}x" + (stormActive ? $" (STORM ACTIVE: {effectiveSpeed:F1}x effective)" : ""),
                 $"Temporal storm effects: {(config.TemporalStormEffectsEnabled ? "ON" : "OFF")} (storm boost: {config.TemporalStormSpeedMultiplier:F1}x, spawn: {(config.TemporalStormSpawnEnabled ? "ON" : "OFF")})",
                 $"Active sources: {devastationSources.Count}/{config.MaxSources}",

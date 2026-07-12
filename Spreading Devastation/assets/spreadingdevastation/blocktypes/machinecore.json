@@ -1,0 +1,49 @@
+{
+    "code": "machinecore",
+    "class": "BlockMachineCore",
+    "creativeinventory": { "general": ["*"] },
+    "attributes": {
+        "handbook": {
+            "extraSections": [
+                {
+                    "title": "handbook-machinecore-title",
+                    "text": "handbook-machinecore-text"
+                }
+            ]
+        }
+    },
+    "shape": { "base": "block/machinecore" },
+    "textures": {
+        "frame": { "base": "game:block/metal/tarnished/rusty-iron2" },
+        "glow": { "base": "game:block/machine/statictranslocator/rustyglow" }
+    },
+    "drawtype": "JSON",
+    "renderpass": "Opaque",
+    "blockmaterial": "Metal",
+    "replaceable": 200,
+    "resistance": 12.0,
+    "lightAbsorption": 0,
+    "lightHsv": [7, 6, 16],
+    "sideopaque": { "all": false },
+    "sidesolid": { "all": false },
+    "sideao": { "all": false },
+    "sounds": {
+        "place": "game:block/metal",
+        "break": "game:block/metal",
+        "hit": "game:block/metal",
+        "walk": "game:walk/stone"
+    },
+    "guiTransform": {
+        "origin": { "x": 0.5, "y": 0.5, "z": 0.5 },
+        "scale": 0.85
+    },
+    "groundTransform": {
+        "origin": { "x": 0.5, "y": 0, "z": 0.5 },
+        "scale": 0.5
+    },
+    "tpHandTransform": {
+        "translation": { "x": -1.0, "y": -0.6, "z": -0.6 },
+        "rotation": { "x": 0, "y": 25, "z": 0 },
+        "scale": 0.35
+    }
+}
