@@ -1,0 +1,35 @@
+{
+    "schematicYOffsets": {
+        "story/spreadingdevastation:greatmachine": -3
+    },
+    "structures": [
+        {
+            "code": "greatmachine",
+            "group": "storystructure",
+            "name": "The Great Machine",
+            "schematics": ["story/greatmachine"],
+            "placement": "surface",
+            "UseWorldgenHeight": true,
+            "generateGrass": true,
+            "dependsOnStructure": "spawn",
+            "minSpawnDistX": 2500,
+            "maxSpawnDistX": 4000,
+            "minSpawnDistZ": 2500,
+            "maxSpawnDistZ": 4000,
+            "requireLandform": "veryflat",
+            "landformRadius": 200,
+            "rockTypeRemapGroup": "underground",
+            "skipGenerationCategories": {
+                "structures": 150,
+                "trees": 60,
+                "shrubs": 60,
+                "hotsprings": 200,
+                "pond": 150,
+                "patches": 30,
+                "rivulets": 30,
+                "caves": 60,
+                "stalag": 0
+            }
+        }
+    ]
+}
