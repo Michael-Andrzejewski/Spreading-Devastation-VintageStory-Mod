@@ -8,6 +8,9 @@
     "itemdesc-locatormap-greatmachine": "A ruined surveyor's map, marked with a spiraling engine far from civilization. Hold it and use it to add the location to your world map.",
     "game:location-greatmachine": "The Great Machine",
 
+    "block-beaconlight": "Beacon Light",
+    "blockdesc-beaconlight": "A block of contained machine energy. It shines with the same rusty glow as the Great Machine's beam.",
+
     "block-machinecore": "Machine Core",
     "blockdesc-machinecore": "The still-beating heart of the Great Machine. It hums with a deep, wrong resonance. Breaking it will silence the devastation across the entire world, forever.",
     "handbook-machinecore-title": "The Great Machine",
