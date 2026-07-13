@@ -11,6 +11,9 @@
     "block-beaconlight": "Beacon Light",
     "blockdesc-beaconlight": "A block of contained machine energy. It shines with the same rusty glow as the Great Machine's beam.",
 
+    "block-beaconglow": "Beacon Glow",
+    "blockdesc-beaconglow": "Machine energy burning in the open sky. It blazes to the eye but casts no light on its surroundings.",
+
     "block-machinecore": "Machine Core",
     "blockdesc-machinecore": "The still-beating heart of the Great Machine. It hums with a deep, wrong resonance. Breaking it will silence the devastation across the entire world, forever.",
     "handbook-machinecore-title": "The Great Machine",

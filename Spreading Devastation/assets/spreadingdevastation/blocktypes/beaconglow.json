@@ -1,0 +1,24 @@
+{
+    "code": "beaconglow",
+    "creativeinventory": { "general": ["*"], "decorative": ["*"] },
+    "attributes": {
+        "handbook": { "exclude": true }
+    },
+    "shape": { "base": "game:block/basic/cube" },
+    "drawtype": "cube",
+    "textures": {
+        "all": { "base": "game:block/machine/statictranslocator/rustyglow" }
+    },
+    "blockmaterial": "Glass",
+    "replaceable": 300,
+    "resistance": 3,
+    "lightAbsorption": 0,
+    "sideopaque": { "all": false },
+    "vertexFlags": { "glowLevel": 255 },
+    "sounds": {
+        "place": "game:block/glass",
+        "break": "game:block/glass",
+        "hit": "game:block/glass",
+        "walk": "game:walk/stone"
+    }
+}

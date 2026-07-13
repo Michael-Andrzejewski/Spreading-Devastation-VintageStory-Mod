@@ -15,7 +15,9 @@
 //      -105 schematicYOffsets entries.
 //   2. Building Commands runtime directives are baked into real blocks:
 //      lootchest -> loot vessels, ingots -> metal-parts piles, scatter ->
-//      settled debris columns, creative lights -> spreadingdevastation:beaconlight.
+//      settled debris columns, creative lights -> spreadingdevastation:beaconlight
+//      below the deck (real light) and spreadingdevastation:beaconglow above it
+//      (fullbright look only, no block light, so worldgen stays fast).
 //
 // Interior space is stored as explicit game:air entries. The story structure
 // placer runs with EnumReplaceMode.ReplaceAll, so those entries carve the
@@ -79,6 +81,10 @@ const PLATE = 'game:devplate-flat';
 const DSOIL = 'game:devastatedsoil-3';
 const PLANKS = 'game:planks-aged-ud';
 const GLOW = 'spreadingdevastation:beaconlight';
+// Above the deck the glow is purely aesthetic (fullbright texture); emitting
+// real block light there made worldgen flood-fill thousands of light sources
+// through open air, stalling chunk generation for minutes per column.
+const GLOW_NOLIGHT = 'spreadingdevastation:beaconglow';
 const CORE = 'spreadingdevastation:machinecore';
 const GROWTHS = ['game:devgrowth-shard', 'game:devgrowth-shrike', 'game:devgrowth-thorns', 'game:devgrowth-bush'];
 const GEARS = ['game:loosegears-1', 'game:loosegears-2', 'game:loosegears-3', 'game:loosegears-4', 'game:loosegears-5'];
@@ -674,7 +680,8 @@ function emitSchematic(map, fileName) {
     for (const [k, code] of map) {
         const [x, y, z] = k.split(',').map(Number);
         indices.push(((y << 20) | ((z + HALF) << 10) | (x + HALF)) >>> 0);
-        blockIds.push(idFor(code === 'air' ? 'game:air' : code));
+        const outCode = code === 'air' ? 'game:air' : (code === GLOW && y > DECK ? GLOW_NOLIGHT : code);
+        blockIds.push(idFor(outCode));
         if (y > maxY) maxY = y;
         if (code === 'air') nAir++; else nSolid++;
     }

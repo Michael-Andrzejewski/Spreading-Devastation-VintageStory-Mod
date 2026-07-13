@@ -2,7 +2,7 @@
 // Commands build script (examples/beacondungeon.txt). All derive from the
 // same geometry and random seed, so cells must match exactly once the
 // runtime directives are mapped:
-//   creativelight-43       -> spreadingdevastation:beaconlight
+//   creativelight-43       -> spreadingdevastation:beaconlight (y<=105) / beaconglow (y>105)
 //   lootchest <facing>     -> lootvessel (north=tool south=ore east=food west=forage)
 //   ingots                 -> game:metal-parts
 //   scatter                -> settled column (same algorithm as the generator)
@@ -71,7 +71,7 @@ for (const raw of readFileSync(bcScript, 'utf8').split(/\r?\n/)) {
 }
 
 // ── diff a schematic against the reference map ───────────────────────────
-const mapCode = (c) => (c === 'game:creativelight-43' ? 'spreadingdevastation:beaconlight' : c === 'air' ? 'game:air' : c);
+const mapCode = (c, y) => (c === 'game:creativelight-43' ? (y > 105 ? 'spreadingdevastation:beaconglow' : 'spreadingdevastation:beaconlight') : c === 'air' ? 'game:air' : c);
 function checkSchematic(fileName, maxRefY) {
     const sch = JSON.parse(readFileSync(join(root, 'assets', 'spreadingdevastation', 'worldgen', 'schematics', 'story', fileName), 'utf8'));
     const HALF = (sch.SizeX - 1) / 2;
@@ -86,7 +86,7 @@ function checkSchematic(fileName, maxRefY) {
         const y = Number(k.split(',')[1]);
         if (y > maxRefY) continue;
         checked++;
-        const want = mapCode(code);
+        const want = mapCode(code, y);
         const got = schMap.get(k);
         if (got !== want) {
             if (++mismatches <= 10) console.log(`${fileName} MISMATCH at ${k}: script=${want} schematic=${got ?? '(absent)'}`);
