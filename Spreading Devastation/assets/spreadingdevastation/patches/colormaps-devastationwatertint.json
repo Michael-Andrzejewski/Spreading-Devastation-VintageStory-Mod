@@ -1,0 +1,13 @@
+[
+    {
+        "op": "add",
+        "file": "game:config/colormaps.json",
+        "path": "/-",
+        "value": {
+            "code": "devastationWaterTint",
+            "texture": { "base": "spreadingdevastation:environment/devastationwatertint" },
+            "padding": 4,
+            "loadIntoBlockTextureAtlas": true
+        }
+    }
+]

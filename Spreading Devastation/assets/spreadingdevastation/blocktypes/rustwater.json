@@ -1,0 +1,104 @@
+{
+	code: "rustwater",
+	// Devastated fresh water. A 1:1 copy of the vanilla water block except for the
+	// climateColorMap, which points at this mod's uniform rust tint so devastated
+	// water reads rust-colored at every climate. All asset references are prefixed
+	// with game: because unprefixed paths would resolve into this mod's domain.
+	classByType: {
+		"rustwater-d-*": "BlockWaterfall",
+		"rustwater-still-*": "BlockWater",
+		"*": "BlockWaterflowing",
+	},
+	behaviors:
+	[
+		{
+			name: "FiniteSpreadingLiquid",
+			properties:
+			{
+				spreadDelay: 75,
+				liquidCollisionSound: "sizzle",
+				sourceReplacementCode: "game:rock-obsidian",
+				flowingReplacementCode: "game:rock-basalt",
+				collidesWith: "lava"
+			}
+		}
+	],
+	attributes: {
+		// Vanilla fresh water freezes to lake ice in winter; melting ice restores plain
+		// water-still-7, which would silently erase the rust taint. Devastated water
+		// refusing to freeze also fits the theme.
+		freezable: false,
+		smothersFire: true,
+		pushVectorByType: {
+			"rustwater-n-*": { x: 0, y: 0, z: -0.0015 },
+			"rustwater-ne-*": { x: 0.0015, y: 0, z: -0.0015 },
+			"rustwater-e-*": { x: 0.0015, y: 0, z: 0 },
+			"rustwater-se-*": { x: 0.0015, y: 0, z: 0.0015 },
+			"rustwater-s-*": { x: 0, y: 0, z: 0.0015 },
+			"rustwater-sw-*": { x: -0.0015, y: 0, z: 0.0015 },
+			"rustwater-w-*": { x: -0.0015, y: 0, z: 0 },
+			"rustwater-nw-*": { x: -0.0015, y: 0, z: -0.0015 },
+			"rustwater-d-*": { x: 0, y: -0.003, z: 0 },
+		},
+		waterTightContainerProps: {
+			containable: true,
+			itemsPerLitre: 0.001,
+			whenFilled: { stack: { type: "item", code: "game:waterportion" } }
+		}
+	},
+	shape: { base: "game:block/basic/cube" },
+	variantgroups: [
+		{ code: "flow", states: ["n", "ne", "e", "se", "s", "sw", "w", "nw", "d", "still"] },
+		{ code: "height", states: ["1", "2", "3", "4", "5", "6", "7"] },
+	],
+	drawtype: "liquid",
+	renderpass: "liquid",
+	matterstate: "liquid",
+	blockmaterial: "water",
+	faceCullMode: "liquid",
+	liquidCode: "water",
+	snowCoverage: false,
+	materialdensity: 1000,
+	creativeinventory: { "general": ["rustwater-still-7"], "terrain": ["rustwater-still-7"] },
+	replaceable: 9500,
+	lightAbsorption: 1,
+	climateColorMap: "devastationWaterTint",
+	drops: [],
+	liquidLevelByType: {
+		"*-1": 1,
+		"*-2": 2,
+		"*-3": 3,
+		"*-4": 4,
+		"*-5": 5,
+		"*-6": 6,
+		"*-7": 7,
+	},
+	textures: {
+		all: { base: "game:block/liquid/water" },
+		specialSecondTexture: { base: "game:block/liquid/water2" }
+	},
+	sidesolid: {
+		all: false
+	},
+	sideopaque: {
+		all: false
+	},
+	collisionbox: null,
+	selectionbox: null,
+	soundsByType: {
+		"rustwater-still-*": {
+			place: "game:block/water",
+			inside: "game:walk/water",
+			ambient: "game:environment/waterwaves",
+			ambientBlockCount: 50
+		},
+		"rustwater-d-*": { place: "game:block/water", inside: "game:walk/water", ambient: "game:environment/waterfall" },
+		"*": { place: "game:block/water", inside: "game:walk/water", ambient: "game:environment/creek" }
+	},
+	heldTpIdleAnimation: "holdbothhandslarge", heldRightReadyAnimation: "heldblockready", heldTpUseAnimation: "twohandplaceblock",
+	tpHandTransform: {
+		translation: { x: -1.23, y: -0.91, z: -0.8 },
+		rotation: { x: -2, y: 25, z: -78 },
+		scale: 0.4
+	}
+}

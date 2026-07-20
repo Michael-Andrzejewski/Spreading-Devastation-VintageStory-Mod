@@ -1249,9 +1249,18 @@ namespace SpreadingDevastation
                         int minY = Math.Max(1, surfaceY - 20);
                         int maxY = Math.Min(255, surfaceY + 30);
 
-                        for (int y = minY; y <= maxY; y++)
+                        // One extra probe at the water surface: over deep water the scanned Y
+                        // range hugs the lake/sea floor and would miss the rust surface layer
+                        int waterY = GetWaterSurfaceY(x, z);
+                        for (int y = minY; y <= maxY + 1; y++)
                         {
-                            BlockPos pos = new BlockPos(x, y, z);
+                            int scanY = y;
+                            if (y == maxY + 1)
+                            {
+                                if (waterY <= maxY) break;
+                                scanY = waterY;
+                            }
+                            BlockPos pos = new BlockPos(x, scanY, z);
                             Block block = sapi.World.BlockAccessor.GetBlock(pos);
 
                             if (block == null || block.Id == 0) continue;
@@ -1268,7 +1277,7 @@ namespace SpreadingDevastation
 
                                     if (neighborBlock != null && neighborBlock.Id != 0 &&
                                         !IsAlreadyDevastated(neighborBlock) &&
-                                        TryGetDevastatedForm(neighborBlock, out _, out _))
+                                        TryGetDevastatedForm(neighborBlock, neighborPos, out _, out _))
                                     {
                                         hasConvertibleNeighbor = true;
                                         foundAnyConvertible = true;
@@ -1287,7 +1296,7 @@ namespace SpreadingDevastation
                                 }
                             }
                             // Also check if this block itself is convertible (for chunks with no devastation yet)
-                            else if (!foundAnyConvertible && TryGetDevastatedForm(block, out _, out _))
+                            else if (!foundAnyConvertible && TryGetDevastatedForm(block, pos, out _, out _))
                             {
                                 foundAnyConvertible = true;
                             }
@@ -1360,9 +1369,18 @@ namespace SpreadingDevastation
                     int minY = Math.Max(1, surfaceY - 20);
                     int maxY = Math.Min(255, surfaceY + 30);
 
-                    for (int y = minY; y <= maxY; y++)
+                    // One extra probe at the water surface: over deep water the scanned Y
+                    // range hugs the lake/sea floor and would miss the rust surface layer
+                    int waterY = GetWaterSurfaceY(x, z);
+                    for (int y = minY; y <= maxY + 1; y++)
                     {
-                        BlockPos pos = new BlockPos(x, y, z);
+                        int scanY = y;
+                        if (y == maxY + 1)
+                        {
+                            if (waterY <= maxY) break;
+                            scanY = waterY;
+                        }
+                        BlockPos pos = new BlockPos(x, scanY, z);
                         Block block = sapi.World.BlockAccessor.GetBlock(pos);
 
                         if (block == null || block.Id == 0) continue;
@@ -1378,7 +1396,7 @@ namespace SpreadingDevastation
 
                                 if (neighborBlock != null && neighborBlock.Id != 0 &&
                                     !IsAlreadyDevastated(neighborBlock) &&
-                                    TryGetDevastatedForm(neighborBlock, out _, out _))
+                                    TryGetDevastatedForm(neighborBlock, neighborPos, out _, out _))
                                 {
                                     hasConvertibleNeighbor = true;
                                     foundAnyConvertible = true;
@@ -1397,7 +1415,7 @@ namespace SpreadingDevastation
                             }
                         }
                         // Also check if this block itself is convertible (for chunks with no devastation yet)
-                        else if (!foundAnyConvertible && TryGetDevastatedForm(block, out _, out _))
+                        else if (!foundAnyConvertible && TryGetDevastatedForm(block, pos, out _, out _))
                         {
                             foundAnyConvertible = true;
                         }
@@ -1675,9 +1693,9 @@ namespace SpreadingDevastation
                 string devastatedBlock = "";
                 string regeneratesTo = "";
 
-                if (TryGetDevastatedForm(block, out devastatedBlock, out regeneratesTo))
+                if (TryGetDevastatedForm(block, targetPos, out devastatedBlock, out regeneratesTo))
                 {
-                    Block newBlock = sapi.World.GetBlock(new AssetLocation("game", devastatedBlock));
+                    Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedBlock, "game"));
                     if (newBlock == null || newBlock.Id == 0) continue;
                     sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
 
@@ -1685,7 +1703,7 @@ namespace SpreadingDevastation
                     PlayBlockConversionSound(block, targetPos);
 
                     // Spawn smoke particles for devastation effect
-                    SpawnDevastationParticles(targetPos);
+                    SpawnDevastationParticles(targetPos, block.IsLiquid());
 
                     devastatedCount++;
                     blockModificationsSinceLastSave++;
@@ -1767,7 +1785,7 @@ namespace SpreadingDevastation
                     }
 
                     // Spawn healing particles
-                    SpawnHealingParticles(targetPos);
+                    SpawnHealingParticles(targetPos, block.IsLiquid());
 
                     healedCount++;
                     blockModificationsSinceLastSave++;
@@ -1816,6 +1834,12 @@ namespace SpreadingDevastation
             else if (path.StartsWith("devgrowth-thorns"))
             {
                 healedBlock = "leavesbranchy-grown-oak";
+            }
+            else if (path.StartsWith("rustwater-") || path.StartsWith("rustsaltwater-"))
+            {
+                // Strip the "rust" prefix to restore the exact vanilla water variant.
+                // SetBlock routes fluid blocks into the fluid layer automatically.
+                healedBlock = path.Substring(4);
             }
 
             return healedBlock != "";
@@ -2096,7 +2120,9 @@ namespace SpreadingDevastation
             return path.StartsWith("devastatedsoil-") ||
                    path.StartsWith("drock") ||
                    path.StartsWith("devastationgrowth-") ||
-                   path.StartsWith("devgrowth-");
+                   path.StartsWith("devgrowth-") ||
+                   path.StartsWith("rustwater-") ||
+                   path.StartsWith("rustsaltwater-");
         }
 
         /// <summary>
@@ -2136,7 +2162,7 @@ namespace SpreadingDevastation
                             totalConvertibleCount++;
                         }
                         // Check if this block CAN be devastated
-                        else if (TryGetDevastatedForm(block, out _, out _))
+                        else if (TryGetDevastatedForm(block, targetPos, out _, out _))
                         {
                             totalConvertibleCount++;
                         }
@@ -2592,6 +2618,65 @@ namespace SpreadingDevastation
             }
             
             return selected;
+        }
+
+        /// <summary>
+        /// Returns the Y level of the topmost water block in this column, or -1 if the column
+        /// is not open water. The terrain height map used by the chunk scans is the worldgen
+        /// SOLID surface, which over a lake or ocean is the floor, so surface water can sit far
+        /// above every scanned Y. The rain height map includes fluids, so it finds the surface.
+        /// </summary>
+        private int GetWaterSurfaceY(int x, int z)
+        {
+            int rainY = sapi.World.BlockAccessor.GetRainMapHeightAt(x, z);
+            if (rainY <= 0) return -1;
+
+            Block block = sapi.World.BlockAccessor.GetBlock(new BlockPos(x, rainY, z));
+            return (block != null && block.IsLiquid()) ? rainY : -1;
+        }
+
+        /// <summary>
+        /// True if this block is vanilla still water or saltwater at the surface (nothing but
+        /// air or replaceable plants above it). Only the surface layer of a water body is
+        /// devastated - the water below stays vanilla, which keeps block churn low and still
+        /// tints the whole body rust when seen from above or below.
+        /// </summary>
+        private bool IsDevastatableWaterSurface(Block block, BlockPos pos)
+        {
+            if (block?.Code == null || pos == null || sapi == null) return false;
+            if (block.Code.Domain != "game") return false;
+
+            string path = block.Code.Path;
+            if (!path.StartsWith("water-still-") && !path.StartsWith("saltwater-still-")) return false;
+
+            // Must be the topmost water block: no fluid (more water, ice) and no solid above.
+            // Water itself has Replaceable 9500, so liquids must be excluded explicitly.
+            Block above = sapi.World.BlockAccessor.GetBlock(pos.UpCopy());
+            if (above == null || above.IsLiquid()) return false;
+            return above.Id == 0 || above.Replaceable >= 6000;
+        }
+
+        /// <summary>
+        /// Position-aware version of TryGetDevastatedForm. In addition to everything the
+        /// block-only version matches, this converts the surface layer of open water into this
+        /// mod's rust-tinted water blocks. The returned code is domain-qualified, so apply it
+        /// with AssetLocation.Create(code, "game") rather than new AssetLocation("game", code).
+        /// Callers that must NOT see water as convertible (edge spawning, metastasis placement)
+        /// should keep calling the block-only version.
+        /// </summary>
+        private bool TryGetDevastatedForm(Block block, BlockPos pos, out string devastatedBlock, out string regeneratesTo)
+        {
+            if (TryGetDevastatedForm(block, out devastatedBlock, out regeneratesTo)) return true;
+
+            if (IsDevastatableWaterSurface(block, pos))
+            {
+                // water-still-7 -> rustwater-still-7, saltwater-still-7 -> rustsaltwater-still-7
+                devastatedBlock = "spreadingdevastation:rust" + block.Code.Path;
+                regeneratesTo = block.Code.Path;
+                return true;
+            }
+
+            return false;
         }
 
         private bool TryGetDevastatedForm(Block block, out string devastatedBlock, out string regeneratesTo)
@@ -3232,6 +3317,11 @@ namespace SpreadingDevastation
 
             string path = block.Code.Path;
 
+            // Water being tainted: the ice sound reads as a film crackling across the surface
+            if (block.IsLiquid())
+            {
+                return "ice";
+            }
             // Soil-like blocks
             if (path.StartsWith("soil-") || path.StartsWith("forestfloor") ||
                 path.StartsWith("peat-") || path.StartsWith("rawclay-") || path == "muddygravel")
@@ -3427,6 +3517,44 @@ namespace SpreadingDevastation
         // Pooled particle properties to avoid allocations (position updated before each spawn)
         private SimpleParticleProperties pooledDevastationParticles = null;
         private SimpleParticleProperties pooledHealingParticles = null;
+        private SimpleParticleProperties pooledWaterDevastationParticles = null;
+
+        /// <summary>
+        /// Rust-colored mist for water-surface conversions. Spawned just ABOVE the water so it
+        /// is visible - the regular devastation smoke has ShouldDieInLiquid=true and would die
+        /// instantly inside the water block it spawned in.
+        /// </summary>
+        private SimpleParticleProperties CreateWaterDevastationParticles(BlockPos pos)
+        {
+            if (pooledWaterDevastationParticles == null)
+            {
+                int baseQuantity = Math.Max(1, config.DevastationParticleCount - 2);
+                float lifetime = 2.0f * config.ParticleLifetimeMultiplier;
+                float startAlpha = 180f * config.ParticleOpacity;
+
+                pooledWaterDevastationParticles = new SimpleParticleProperties
+                {
+                    MinQuantity = (int)(baseQuantity * config.ParticleDensityMultiplier),
+                    AddQuantity = (int)(4 * config.ParticleDensityMultiplier),
+                    Color = ColorUtil.ToRgba((int)startAlpha, 140, 64, 34),
+                    MinPos = new Vec3d(0, 0, 0),
+                    AddPos = new Vec3d(0.8, 0.3, 0.8),
+                    MinVelocity = new Vec3f(-0.08f, 0.15f, -0.08f),
+                    AddVelocity = new Vec3f(0.16f, 0.25f, 0.16f),
+                    LifeLength = lifetime,
+                    GravityEffect = -0.02f,
+                    MinSize = 0.4f * config.ParticleSizeMultiplier,
+                    MaxSize = 1.0f * config.ParticleSizeMultiplier,
+                    ShouldDieInLiquid = false,
+                    ParticleModel = EnumParticleModel.Quad,
+                    OpacityEvolve = new EvolvingNatFloat(EnumTransformFunction.LINEARREDUCE, startAlpha)
+                };
+            }
+
+            // Spawn on top of the water block, not inside it
+            pooledWaterDevastationParticles.MinPos.Set(pos.X + 0.1, pos.Y + 1.02, pos.Z + 0.1);
+            return pooledWaterDevastationParticles;
+        }
 
         /// <summary>
         /// Gets or creates a devastation particle properties object, updating position.
@@ -3504,8 +3632,10 @@ namespace SpreadingDevastation
         private int debugParticleSpawnCount = 0;
 
         /// Spawns smoke particles at a block position when it is converted to devastated form.
+        /// Pass onWaterSurface=true for water conversions: those use rust mist spawned above
+        /// the surface instead of smoke spawned inside the (liquid) block.
         /// </summary>
-        private void SpawnDevastationParticles(BlockPos pos)
+        private void SpawnDevastationParticles(BlockPos pos, bool onWaterSurface = false)
         {
             try
             {
@@ -3518,7 +3648,7 @@ namespace SpreadingDevastation
                 if (!CanSpawnParticle(pos)) return;
 
                 // Create and spawn particles directly
-                var particles = CreateDevastationParticles(pos);
+                var particles = onWaterSurface ? CreateWaterDevastationParticles(pos) : CreateDevastationParticles(pos);
 
                 // Debug: log every 100th particle spawn
                 debugParticleSpawnCount++;
@@ -3549,8 +3679,10 @@ namespace SpreadingDevastation
 
         /// <summary>
         /// Spawns blue healing particles at a block position when it is cleansed/healed.
+        /// Pass onWaterSurface=true when healing water: the particles then rise from the top
+        /// of the water instead of starting underwater.
         /// </summary>
-        private void SpawnHealingParticles(BlockPos pos)
+        private void SpawnHealingParticles(BlockPos pos, bool onWaterSurface = false)
         {
             try
             {
@@ -3564,6 +3696,11 @@ namespace SpreadingDevastation
 
                 // Create and spawn particles directly
                 var particles = CreateHealingParticles(pos);
+                if (onWaterSurface)
+                {
+                    // Lift the spawn box on top of the water block
+                    particles.MinPos.Set(pos.X + 0.1, pos.Y + 1.02, pos.Z + 0.1);
+                }
 
                 // Debug: log every 10th healing particle spawn
                 debugHealingSpawnCount++;
@@ -5171,8 +5308,9 @@ namespace SpreadingDevastation
                 Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
                 if (block == null || block.Id == 0) continue;
 
-                // Try to convert the block to devastated form
-                if (!TryGetDevastatedForm(block, out string devForm, out string regenTo)) continue;
+                // Try to convert the block to devastated form. The rain map height used above
+                // already lands on open water surfaces, so storms can seed devastation there.
+                if (!TryGetDevastatedForm(block, targetPos, out string devForm, out string regenTo)) continue;
 
                 Block devBlock = sapi.World.GetBlock(new AssetLocation(devForm));
                 if (devBlock == null || devBlock.Id == 0) continue;
@@ -5184,7 +5322,7 @@ namespace SpreadingDevastation
                 // Spawn particles
                 if (config.DevastationParticlesEnabled)
                 {
-                    SpawnDevastationParticles(targetPos);
+                    SpawnDevastationParticles(targetPos, block.IsLiquid());
                 }
 
                 // Mark chunk as devastated if configured
@@ -5408,10 +5546,18 @@ namespace SpreadingDevastation
                 int surfaceY = GetCachedTerrainHeight(edgeX, edgeZ);
                 if (surfaceY <= 0) continue;
 
-                // Check a vertical range around surface
-                for (int yOffset = -3; yOffset <= 10; yOffset++)
+                // Check a vertical range around surface, plus one extra probe at the water
+                // surface (over deep water the terrain height is the lake/sea floor and rust
+                // water at the surface would never be found)
+                int waterY = GetWaterSurfaceY(edgeX, edgeZ);
+                for (int yOffset = -4; yOffset <= 10; yOffset++)
                 {
                     int y = surfaceY - yOffset;
+                    if (yOffset == -4)
+                    {
+                        if (waterY <= surfaceY + 3) continue;
+                        y = waterY;
+                    }
                     if (y < 1) continue;
 
                     BlockPos pos = new BlockPos(edgeX, y, edgeZ);
@@ -5976,9 +6122,9 @@ namespace SpreadingDevastation
                     }
 
                     string devastatedBlock, regeneratesTo;
-                    if (TryGetDevastatedForm(block, out devastatedBlock, out regeneratesTo))
+                    if (TryGetDevastatedForm(block, targetPos, out devastatedBlock, out regeneratesTo))
                     {
-                        Block newBlock = sapi.World.GetBlock(new AssetLocation("game", devastatedBlock));
+                        Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedBlock, "game"));
                         if (newBlock != null)
                         {
                             sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
@@ -5987,7 +6133,7 @@ namespace SpreadingDevastation
                             PlayBlockConversionSound(block, targetPos);
 
                             // Spawn smoke particles for devastation effect
-                            SpawnDevastationParticles(targetPos);
+                            SpawnDevastationParticles(targetPos, block.IsLiquid());
 
                             // Add this newly devastated block to the frontier
                             newFrontierBlocks.Add(targetPos.Copy());
@@ -6044,7 +6190,7 @@ namespace SpreadingDevastation
                         Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
                         if (neighborBlock != null && neighborBlock.Id != 0 && !IsAlreadyDevastated(neighborBlock))
                         {
-                            if (TryGetDevastatedForm(neighborBlock, out _, out _))
+                            if (TryGetDevastatedForm(neighborBlock, neighborPos, out _, out _))
                             {
                                 hasValidNeighbors = true;
                                 break;
@@ -6162,9 +6308,17 @@ namespace SpreadingDevastation
                     ? Math.Max(config.MinYLevel, surfaceY - config.ChunkMaxDepthBelowSurface)
                     : config.MinYLevel;
 
-                for (int yOffset = -5; yOffset <= 5 && blocksFound < maxBlocksToFind; yOffset++)
+                // One extra probe at the water surface: over deep water the terrain height is
+                // the lake/sea floor and the sampled Y range would miss the surface layer
+                int waterY = GetWaterSurfaceY(x, z);
+                for (int yOffset = -5; yOffset <= 6 && blocksFound < maxBlocksToFind; yOffset++)
                 {
                     int y = surfaceY + yOffset;
+                    if (yOffset == 6)
+                    {
+                        if (waterY <= surfaceY + 5) break;
+                        y = waterY;
+                    }
                     if (y < minY || y < 1) continue;
 
                     BlockPos pos = new BlockPos(x, y, z);
@@ -6174,7 +6328,7 @@ namespace SpreadingDevastation
                     if (block == null || block.Id == 0 || IsAlreadyDevastated(block)) continue;
 
                     // Check if this block can be devastated
-                    if (!TryGetDevastatedForm(block, out string devastatedForm, out string regeneratesTo)) continue;
+                    if (!TryGetDevastatedForm(block, pos, out string devastatedForm, out string regeneratesTo)) continue;
 
                     // Check if any neighbor is devastated (this block should have been caught)
                     // Use diagonal checking if enabled to catch isolated blocks like leaves
@@ -6194,7 +6348,7 @@ namespace SpreadingDevastation
                     if (hasDevastatedNeighbor)
                     {
                         // This block was missed! Devastate it and add to frontier
-                        Block newBlock = sapi.World.GetBlock(new AssetLocation("game", devastatedForm));
+                        Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedForm, "game"));
                         if (newBlock != null)
                         {
                             sapi.World.BlockAccessor.SetBlock(newBlock.Id, pos);
@@ -6203,7 +6357,7 @@ namespace SpreadingDevastation
                             PlayBlockConversionSound(block, pos);
 
                             // Spawn smoke particles for devastation effect
-                            SpawnDevastationParticles(pos);
+                            SpawnDevastationParticles(pos, block.IsLiquid());
 
                             chunk.BlocksDevastated++;
                             blocksFound++;
@@ -6274,7 +6428,7 @@ namespace SpreadingDevastation
                     continue; // Protected by rift ward
                 }
 
-                if (!TryGetDevastatedForm(adjacentBlock, out string devastatedForm, out string regeneratesTo))
+                if (!TryGetDevastatedForm(adjacentBlock, adjacentPos, out string devastatedForm, out string regeneratesTo))
                 {
                     continue;
                 }
@@ -6286,7 +6440,7 @@ namespace SpreadingDevastation
                 }
 
                 // Devastate the adjacent block and add it to bleed frontier
-                Block newBlock = sapi.World.GetBlock(new AssetLocation("game", devastatedForm));
+                Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedForm, "game"));
                 if (newBlock != null)
                 {
                     sapi.World.BlockAccessor.SetBlock(newBlock.Id, adjacentPos);
@@ -6296,7 +6450,7 @@ namespace SpreadingDevastation
                     PlayBlockConversionSound(adjacentBlock, adjacentPos);
 
                     // Spawn smoke particles for devastation effect
-                    SpawnDevastationParticles(adjacentPos);
+                    SpawnDevastationParticles(adjacentPos, adjacentBlock.IsLiquid());
 
                     // Add to bleed frontier with remaining spread budget
                     chunk.BleedFrontier.Add(new BleedBlock
@@ -6391,13 +6545,13 @@ namespace SpreadingDevastation
                         continue; // Protected by rift ward
                     }
 
-                    if (!TryGetDevastatedForm(targetBlock, out string devastatedForm, out string regeneratesTo))
+                    if (!TryGetDevastatedForm(targetBlock, targetPos, out string devastatedForm, out string regeneratesTo))
                     {
                         continue;
                     }
 
                     // Devastate the block
-                    Block newBlock = sapi.World.GetBlock(new AssetLocation("game", devastatedForm));
+                    Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedForm, "game"));
                     if (newBlock != null)
                     {
                         sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
@@ -6407,7 +6561,7 @@ namespace SpreadingDevastation
                         PlayBlockConversionSound(targetBlock, targetPos);
 
                         // Spawn smoke particles for devastation effect
-                        SpawnDevastationParticles(targetPos);
+                        SpawnDevastationParticles(targetPos, targetBlock.IsLiquid());
 
                         // Add new bleed block with decremented spread budget
                         if (newBleedBlocks == null) newBleedBlocks = new List<BleedBlock>();
@@ -6482,10 +6636,17 @@ namespace SpreadingDevastation
                 int surfaceY = GetCachedTerrainHeight(x, z);
                 if (surfaceY <= 0) continue;
 
-                // Check a vertical range around surface
-                for (int yOffset = -3; yOffset <= 10; yOffset++)
+                // Check a vertical range around surface, plus one extra probe at the water
+                // surface (over deep water the terrain height is the lake/sea floor)
+                int waterY = GetWaterSurfaceY(x, z);
+                for (int yOffset = -4; yOffset <= 10; yOffset++)
                 {
                     int y = surfaceY - yOffset;
+                    if (yOffset == -4)
+                    {
+                        if (waterY <= surfaceY + 3) continue;
+                        y = waterY;
+                    }
                     if (y < 1) continue;
 
                     BlockPos pos = new BlockPos(x, y, z);
@@ -6502,7 +6663,7 @@ namespace SpreadingDevastation
                             Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
                             if (neighborBlock != null && neighborBlock.Id != 0 && !IsAlreadyDevastated(neighborBlock))
                             {
-                                if (TryGetDevastatedForm(neighborBlock, out _, out _))
+                                if (TryGetDevastatedForm(neighborBlock, neighborPos, out _, out _))
                                 {
                                     // This is a valid frontier block
                                     if (!FrontierContainsPosition(chunk.DevastationFrontier, pos.X, pos.Y, pos.Z))
@@ -6535,9 +6696,9 @@ namespace SpreadingDevastation
                     Block startBlock = sapi.World.BlockAccessor.GetBlock(startPos);
                     if (startBlock != null && startBlock.Id != 0 && !IsAlreadyDevastated(startBlock))
                     {
-                        if (TryGetDevastatedForm(startBlock, out string devastatedBlock, out string regeneratesTo))
+                        if (TryGetDevastatedForm(startBlock, startPos, out string devastatedBlock, out string regeneratesTo))
                         {
-                            Block newBlock = sapi.World.GetBlock(new AssetLocation("game", devastatedBlock));
+                            Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedBlock, "game"));
                             if (newBlock != null)
                             {
                                 sapi.World.BlockAccessor.SetBlock(newBlock.Id, startPos);
@@ -6546,7 +6707,7 @@ namespace SpreadingDevastation
                                 PlayBlockConversionSound(startBlock, startPos);
 
                                 // Spawn smoke particles for devastation effect
-                                SpawnDevastationParticles(startPos);
+                                SpawnDevastationParticles(startPos, startBlock.IsLiquid());
 
                                 chunk.BlocksDevastated++;
                                 chunk.DevastationFrontier.Add(startPos);
@@ -6563,9 +6724,9 @@ namespace SpreadingDevastation
                                 Block nearbyBlock = sapi.World.BlockAccessor.GetBlock(nearbyPos);
                                 if (nearbyBlock != null && nearbyBlock.Id != 0 && !IsAlreadyDevastated(nearbyBlock))
                                 {
-                                    if (TryGetDevastatedForm(nearbyBlock, out string devForm, out string regenTo))
+                                    if (TryGetDevastatedForm(nearbyBlock, nearbyPos, out string devForm, out string regenTo))
                                     {
-                                        Block devBlock = sapi.World.GetBlock(new AssetLocation("game", devForm));
+                                        Block devBlock = sapi.World.GetBlock(AssetLocation.Create(devForm, "game"));
                                         if (devBlock != null)
                                         {
                                             sapi.World.BlockAccessor.SetBlock(devBlock.Id, nearbyPos);
@@ -6639,15 +6800,24 @@ namespace SpreadingDevastation
                     int minY = Math.Max(1, surfaceY - 20);
                     int maxY = Math.Min(255, surfaceY + 30);
 
-                    for (int y = minY; y <= maxY; y++)
+                    // One extra probe at the water surface: over deep water the scanned Y
+                    // range hugs the lake/sea floor and would miss the rust surface layer
+                    int waterY = GetWaterSurfaceY(x, z);
+                    for (int y = minY; y <= maxY + 1; y++)
                     {
-                        BlockPos pos = new BlockPos(x, y, z);
+                        int scanY = y;
+                        if (y == maxY + 1)
+                        {
+                            if (waterY <= maxY) break;
+                            scanY = waterY;
+                        }
+                        BlockPos pos = new BlockPos(x, scanY, z);
                         Block block = sapi.World.BlockAccessor.GetBlock(pos);
 
                         if (block == null || block.Id == 0) continue;
 
                         // Check if this is a convertible (non-devastated) block
-                        if (!IsAlreadyDevastated(block) && TryGetDevastatedForm(block, out _, out _))
+                        if (!IsAlreadyDevastated(block) && TryGetDevastatedForm(block, pos, out _, out _))
                         {
                             foundConvertible = true;
                             convertibleCount++;
@@ -6740,10 +6910,18 @@ namespace SpreadingDevastation
                 int surfaceY = GetCachedTerrainHeight(sourceEdgeX, sourceEdgeZ);
                 if (surfaceY <= 0) continue;
 
-                // Check a vertical range around surface level for devastated blocks in source chunk
-                for (int yOffset = -5; yOffset <= 10; yOffset++)
+                // Check a vertical range around surface level for devastated blocks in source
+                // chunk, plus one extra probe at the water surface (over deep water the
+                // terrain height is the lake/sea floor)
+                int waterY = GetWaterSurfaceY(sourceEdgeX, sourceEdgeZ);
+                for (int yOffset = -6; yOffset <= 10; yOffset++)
                 {
                     int y = surfaceY - yOffset;
+                    if (yOffset == -6)
+                    {
+                        if (waterY <= surfaceY + 5) continue;
+                        y = waterY;
+                    }
                     if (y < 1) continue;
 
                     BlockPos sourcePos = new BlockPos(sourceEdgeX, y, sourceEdgeZ);
@@ -6764,7 +6942,7 @@ namespace SpreadingDevastation
                         // Check if this block in the new chunk can be devastated
                         if (newChunkBlock != null && newChunkBlock.Id != 0 && !IsAlreadyDevastated(newChunkBlock))
                         {
-                            if (TryGetDevastatedForm(newChunkBlock, out _, out _))
+                            if (TryGetDevastatedForm(newChunkBlock, newChunkPos, out _, out _))
                             {
                                 if (!FrontierContainsPosition(edgeFrontier, newChunkPos.X, newChunkPos.Y, newChunkPos.Z))
                                 {
@@ -7689,7 +7867,7 @@ namespace SpreadingDevastation
                     }
 
                     // Spawn healing particles
-                    SpawnHealingParticles(targetPos);
+                    SpawnHealingParticles(targetPos, block.IsLiquid());
 
                     healedCount++;
                     ward.RadialCleanFailures = 0; // Reset failures on success
@@ -7752,7 +7930,7 @@ namespace SpreadingDevastation
                     }
 
                     // Spawn healing particles
-                    SpawnHealingParticles(targetPos);
+                    SpawnHealingParticles(targetPos, block.IsLiquid());
 
                     healedCount++;
                     blockModificationsSinceLastSave++;
@@ -7878,7 +8056,7 @@ namespace SpreadingDevastation
                     }
 
                     // Spawn healing particles
-                    SpawnHealingParticles(targetPos);
+                    SpawnHealingParticles(targetPos, block.IsLiquid());
 
                     healedCount++;
                     blockModificationsSinceLastSave++;

@@ -219,7 +219,7 @@ namespace SpreadingDevastation
             string path = block.Code.Path;
             string domain = block.Code.Domain;
 
-            bool canDevastate = TryGetDevastatedForm(block, out string devForm, out string regenTo);
+            bool canDevastate = TryGetDevastatedForm(block, blockSel.Position, out string devForm, out string regenTo);
 
             var lines = new List<string>
             {
@@ -2736,7 +2736,7 @@ namespace SpreadingDevastation
                             devastatedBlocksFound++;
                             if (sampleDevastatedPos == null) sampleDevastatedPos = checkPos.Copy();
                         }
-                        else if (TryGetDevastatedForm(block, out _, out _))
+                        else if (TryGetDevastatedForm(block, checkPos, out _, out _))
                         {
                             convertibleBlocksFound++;
                         }
@@ -2980,9 +2980,9 @@ namespace SpreadingDevastation
             Block startBlock = sapi.World.BlockAccessor.GetBlock(pos);
             if (startBlock != null && startBlock.Id != 0 && !IsAlreadyDevastated(startBlock))
             {
-                if (TryGetDevastatedForm(startBlock, out string devastatedBlock, out string _))
+                if (TryGetDevastatedForm(startBlock, pos, out string devastatedBlock, out string _))
                 {
-                    Block newBlock = sapi.World.GetBlock(new AssetLocation("game", devastatedBlock));
+                    Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedBlock, "game"));
                     if (newBlock != null)
                     {
                         sapi.World.BlockAccessor.SetBlock(newBlock.Id, pos);

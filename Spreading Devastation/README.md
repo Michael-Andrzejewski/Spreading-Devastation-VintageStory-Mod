@@ -12,6 +12,7 @@ A Vintage Story mod that makes temporal rifts and manually-marked blocks spread 
 - **10x faster spreading** - processes every 10ms instead of 100ms
 - **Devastated blocks slowly regenerate** after 60 in-game hours
 - **Multiple block types affected**: soil, rock, plants, crops, and more
+- **Water turns rust-colored** - devastation creeps across the surface of lakes and seas, tainting the water itself; cleansing restores it, with particles rising off the water on both counts
 - **The Great Machine** - a once-per-world story structure that can end the devastation for good
 
 ## The Great Machine
