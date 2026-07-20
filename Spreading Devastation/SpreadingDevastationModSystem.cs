@@ -1201,6 +1201,19 @@ namespace SpreadingDevastation
             int rebuiltCount = 0;
             int trulyDoneCount = 0;
 
+            // Unrepairable amnesty: pre-1.4.4 the repair path burned its 5 attempts on
+            // chunks that were merely unloaded (their blocks read as air), wrongly branding
+            // healthy chunks unrepairable forever. Re-evaluate them each load; genuinely
+            // stuck chunks re-earn the flag quickly and cheaply under the fixed logic.
+            foreach (var c in devastatedChunks.Values)
+            {
+                if (c.IsUnrepairable)
+                {
+                    c.IsUnrepairable = false;
+                    c.RepairAttemptCount = 0;
+                }
+            }
+
             var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
 
             int skippedNotLoaded = 0;
@@ -4027,6 +4040,14 @@ namespace SpreadingDevastation
         /// Processes all devastated chunks - spawns corrupted entities and spreads devastation rapidly.
         /// Includes performance monitoring and stuck chunk detection/repair.
         /// </summary>
+        // Global per-tick budget for heavy per-chunk work. Spreading across open water made
+        // wide simultaneous fronts common (land chunks finish and go quiet, but an ocean
+        // front keeps widening), and the unbudgeted loop pushed server ticks past 1500ms.
+        // The cursor rotates through the chunk list so every chunk gets turns fairly.
+        private const int MAX_SPREAD_CHUNKS_PER_TICK = 12;
+        private const int MAX_FRONTIER_REBUILDS_PER_TICK = 2;
+        private int chunkProcessCursor = 0;
+
         private void ProcessDevastatedChunks(float dt)
         {
             // Early exit - skip all work if nothing to process
@@ -4066,35 +4087,56 @@ namespace SpreadingDevastation
                 // Process chunk border particles (devastation effects at protected chunk boundaries)
                 ProcessChunkBorderParticles(currentTime);
 
-                foreach (var chunk in devastatedChunks.Values) // Dictionary values are safe to iterate while modifying chunk properties
+                // Snapshot + rotating cursor: every chunk gets the cheap work every tick
+                // (entity spawns), but the heavy work (spreading, full-chunk scans) is
+                // capped per tick so the cost stays flat regardless of how many chunks
+                // are active at once.
+                var chunkSnapshot = devastatedChunks.Values.ToList();
+                int chunkCount = chunkSnapshot.Count;
+                if (chunkProcessCursor >= chunkCount) chunkProcessCursor = 0;
+
+                int spreadsThisTick = 0;
+                int rebuildsThisTick = 0;
+                int lastBudgetedSlot = -1;
+
+                for (int k = 0; k < chunkCount; k++)
                 {
+                    var chunk = chunkSnapshot[(chunkProcessCursor + k) % chunkCount];
+
                     // Skip chunks protected by rift wards - no processing needed
                     if (IsChunkProtectedByRiftWard(chunk.ChunkX, chunk.ChunkZ)) continue;
 
-                    // Lazy frontier rebuild for chunks that weren't loaded during initial rebuild
-                    // This handles chunks outside render distance at load time
+                    // Skip unloaded chunks entirely. Reading an unloaded chunk returns air,
+                    // which silently wipes the frontier (every neighbor looks exhausted) and
+                    // then feeds the chunk into the stuck-repair churn as "0 blocks" forever.
+                    if (sapi.World.BlockAccessor.GetChunk(chunk.ChunkX, 0, chunk.ChunkZ) == null) continue;
+
+                    // Lazy frontier rebuild for chunks that weren't loaded during initial
+                    // rebuild. Budgeted separately: each rebuild reads ~13k blocks, and one
+                    // boat ride can stream in many pending chunks in the same tick.
                     if (!chunk.FrontierInitialized && !chunk.IsUnrepairable)
                     {
-                        if (!TryRebuildChunkFrontierLazy(chunk))
-                        {
-                            // Chunk still not loaded - skip processing for now
-                            continue;
-                        }
+                        if (rebuildsThisTick >= MAX_FRONTIER_REBUILDS_PER_TICK) continue;
+                        rebuildsThisTick++;
+                        if (!TryRebuildChunkFrontierLazy(chunk)) continue;
                     }
 
                     // Spawn corrupted entities periodically
                     TrySpawnCorruptedEntitiesInChunk(chunk, currentTime);
 
+                    if (chunk.IsFullyDevastated || chunk.IsUnrepairable) continue;
+
+                    // Global spread budget, rotated across ticks by the cursor
+                    if (spreadsThisTick >= MAX_SPREAD_CHUNKS_PER_TICK) continue;
+                    spreadsThisTick++;
+                    lastBudgetedSlot = k;
+
                     // Rapidly spread devastation within the chunk
-                    if (!chunk.IsFullyDevastated)
-                    {
-                        SpreadDevastationInChunk(chunk);
-                    }
+                    SpreadDevastationInChunk(chunk);
 
-                    // Skip unrepairable chunks entirely
-                    if (chunk.IsUnrepairable) continue;
-
-                    // Track consecutive empty frontier checks
+                    // Track consecutive empty frontier checks. Only counted for chunks that
+                    // actually got a spread turn this tick, so budget-skipped chunks never
+                    // drift toward false stuck detection.
                     bool frontierEmpty = chunk.DevastationFrontier == null || chunk.DevastationFrontier.Count == 0;
                     if (frontierEmpty && chunk.FrontierInitialized && !chunk.IsFullyDevastated)
                     {
@@ -4123,6 +4165,11 @@ namespace SpreadingDevastation
                         }
                     }
                 }
+
+                // Next tick continues the rotation where the spread budget ran out
+                chunkProcessCursor = lastBudgetedSlot >= 0
+                    ? (chunkProcessCursor + lastBudgetedSlot + 1) % chunkCount
+                    : 0;
             }
             catch (Exception ex)
             {
@@ -4150,6 +4197,14 @@ namespace SpreadingDevastation
             if (chunk.IsFullyDevastated) return;
             if (chunk.IsUnrepairable) return;
             if (chunk.DevastationFrontier?.Count > 0) return;
+
+            // Unloaded chunks cannot be repaired (their blocks read as air). Don't burn a
+            // repair attempt on one - that path wrongly marched chunks to unrepairable.
+            if (sapi.World.BlockAccessor.GetChunk(chunk.ChunkX, 0, chunk.ChunkZ) == null)
+            {
+                chunk.ConsecutiveEmptyFrontierChecks = 0;
+                return;
+            }
 
             double currentTime = sapi.World.Calendar.TotalHours;
 

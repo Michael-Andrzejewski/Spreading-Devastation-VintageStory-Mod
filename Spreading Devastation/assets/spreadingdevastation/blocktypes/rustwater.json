@@ -64,7 +64,10 @@
 	creativeinventory: { "general": ["rustwater-still-7"], "terrain": ["rustwater-still-7"] },
 	replaceable: 9500,
 	lightAbsorption: 1,
-	climateColorMap: "devastationWaterTint",
+	// No climateColorMap on purpose: the climate tint contributes only weakly to the
+	// final water pixel (the mostly-transparent surface shows the depth color and sky
+	// reflection behind it), so tint changes were nearly invisible. The rust color and
+	// higher opacity are baked directly into this mod's own surface textures instead.
 	drops: [],
 	liquidLevelByType: {
 		"*-1": 1,
@@ -76,8 +79,8 @@
 		"*-7": 7,
 	},
 	textures: {
-		all: { base: "game:block/liquid/water" },
-		specialSecondTexture: { base: "game:block/liquid/water2" }
+		all: { base: "spreadingdevastation:block/liquid/rustwater" },
+		specialSecondTexture: { base: "spreadingdevastation:block/liquid/rustwater2" }
 	},
 	sidesolid: {
 		all: false

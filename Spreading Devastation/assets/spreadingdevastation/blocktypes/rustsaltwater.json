@@ -61,7 +61,8 @@
 	creativeinventory: { "general": ["rustsaltwater-still-7"], "terrain": ["rustsaltwater-still-7"] },
 	replaceable: 9500,
 	lightAbsorption: 1,
-	climateColorMap: "devastationWaterTint",
+	// No climateColorMap on purpose: the rust color and opacity are baked into this
+	// mod's own surface textures (see rustwater.json for the reasoning).
 	drops: [],
 	liquidLevelByType: {
 		"*-1": 1,
@@ -73,8 +74,8 @@
 		"*-7": 7,
 	},
 	textures: {
-		all: { base: "game:block/liquid/saltwater" },
-		specialSecondTexture: { base: "game:block/liquid/saltwater2" }
+		all: { base: "spreadingdevastation:block/liquid/rustsaltwater" },
+		specialSecondTexture: { base: "spreadingdevastation:block/liquid/rustsaltwater2" }
 	},
 	sidesolid: {
 		all: false
