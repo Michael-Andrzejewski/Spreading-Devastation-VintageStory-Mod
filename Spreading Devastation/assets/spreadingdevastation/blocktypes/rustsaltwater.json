@@ -26,6 +26,7 @@
 	attributes: {
 		mapColorCode: "ocean",
 		freezable: false,
+		iceBlockCode: "game:lakeice",
 		smothersFire: true,
 		pushVectorByType: {
 			"*-n-*": { x: 0, y: 0, z: -0.0015 },
@@ -92,6 +93,82 @@
 		},
 		"rustsaltwater-d-*": { place: "game:block/water", inside: "game:walk/water", ambient: "game:environment/waterfall" },
 		"*": { place: "game:block/water", inside: "game:walk/water", ambient: "game:environment/creek" }
+	},
+	// REQUIRED, do not trim: BlockWaterflowing.OnLoaded does ParticleProperties[0].SwimOnLiquid
+	// with no null check, so every flowing variant hard-crashes the server on startup if this
+	// section is missing (that was the v1.4.0 crash). Copied 1:1 from vanilla saltwater.json.
+	particlePropertiesByType: {
+		"rustsaltwater-still-*": [],
+		"rustsaltwater-d-*":
+			[
+			{
+				// North side
+				hsvaColor: [{ avg: 110, var: 0 }, { avg: 80, var: 40 }, { avg: 210, var: 30 },  { avg: 150, var: 25 }],
+				opacityEvolve: { transform: "quadratic", factor: -16 },
+				gravityEffect: { avg: 0.5, var: 0 },
+				posOffset: [ { avg: -0.1, var: 0.5 }, { avg: 0.8, var: 0.2 }, { avg: -0.55, var: 0.05 }],
+				velocity: [ { avg: 0, var: 0.1 }, { avg: 0, var: 0 }, { avg: 0, var: 0.1 }],
+				quantity: { avg: 0.2 },
+				lifeLength: { avg: 0.33 },
+				size: { avg: 0.4, var: 0.05 },
+				sizeEvolve: { transform: "linear", factor: 0.7 },
+				particleModel: "Quad"
+			},
+			{
+				// East side
+				hsvaColor: [{ avg: 110, var: 0 }, { avg: 80, var: 40 }, { avg: 210, var: 30 },  { avg: 150, var: 25 }],
+				opacityEvolve: { transform: "quadratic", factor: -16 },
+				gravityEffect: { avg: 0.5, var: 0 },
+				posOffset: [ { avg: 0.55, var: 0.05 }, { avg: 0.8, var: 0.2 }, { avg: 0, var: 0.5 }],
+				velocity: [ { avg: 0, var: 0.1 }, { avg: 0, var: 0 }, { avg: 0, var: 0.1 }],
+				quantity: { avg: 0.2 },
+				lifeLength: { avg: 0.33 },
+				size: { avg: 0.4, var: 0.05 },
+				sizeEvolve: { transform: "linear", factor: 0.7 },
+				particleModel: "Quad"
+			},
+			{
+				// South side
+				hsvaColor: [{ avg: 110, var: 0 }, { avg: 80, var: 40 }, { avg: 210, var: 30 },  { avg: 150, var: 25 }],
+				opacityEvolve: { transform: "quadratic", factor: -16 },
+				gravityEffect: { avg: 0.5, var: 0 },
+				posOffset: [ { avg: 0, var: 0.5 }, { avg: 0.8, var: 0.2 }, { avg: 0.55, var: 0.05 }],
+				velocity: [ { avg: 0, var: 0.1 }, { avg: 0, var: 0 }, { avg: 0, var: 0.1 }],
+				quantity: { avg: 0.2 },
+				lifeLength: { avg: 0.33 },
+				size: { avg: 0.4, var: 0.05 },
+				sizeEvolve: { transform: "linear", factor: 0.7 },
+				particleModel: "Quad"
+			},
+			{
+				// West side
+				hsvaColor: [{ avg: 110, var: 0 }, { avg: 80, var: 40 }, { avg: 210, var: 30 },  { avg: 150, var: 25 }],
+				opacityEvolve: { transform: "quadratic", factor: -16 },
+				gravityEffect: { avg: 0.5, var: 0 },
+				posOffset: [ { avg: -0.55, var: 0.05 }, { avg: 0.8, var: 0.2 }, { avg: 0, var: 0.5 }],
+				velocity: [ { avg: 0, var: 0.1 }, { avg: 0, var: 0 }, { avg: 0, var: 0.1 }],
+				quantity: { avg: 0.2 },
+				lifeLength: { avg: 0.33 },
+				size: { avg: 0.4, var: 0.05 },
+				sizeEvolve: { transform: "linear", factor: 0.7 },
+				particleModel: "Quad"
+			}
+		],
+		"*": [
+			{
+				// Up side
+				hsvaColor: [{ avg: 110, var: 0 }, { avg: 80, var: 40 }, { avg: 210, var: 30 },  { avg: 150, var: 25 }],
+				opacityEvolve: { transform: "quadratic", factor: -16 },
+				gravityEffect: { avg: 0.2, var: 0 },
+				posOffset: [ { avg: 0.5, var: 0.5 }, { avg: 0.7, var: 0.2 }, { avg: 0.5, var: 0.5 }],
+				velocity: [ { avg: 0, var: 0.1 }, { avg: 0, var: 0 }, { avg: 0, var: 0.1 }],
+				quantity: { avg: 0.2 },
+				lifeLength: { avg: 0.33 },
+				size: { avg: 0.4, var: 0.15 },
+				sizeEvolve: { transform: "linear", factor: 0.4 },
+				particleModel: "Quad"
+			}
+		]
 	},
 	heldTpIdleAnimation: "holdbothhandslarge", heldRightReadyAnimation: "heldblockready", heldTpUseAnimation: "twohandplaceblock",
 	tpHandTransform: {
