@@ -119,6 +119,11 @@ namespace SpreadingDevastation
         [ProtoMember(12)]
         public int ConsecutiveEmptyFrontierChecks = 0; // How many consecutive ticks the frontier has been empty
 
+        // NOT serialized (no ProtoMember): real-time throttle for the thorough verification
+        // scan. That scan reads ~13k blocks; without a cooldown it ran every 500ms cycle for
+        // every empty-frontier chunk and held server ticks at 600ms+ near shorelines.
+        public long NextThoroughScanAtMs = 0;
+
         [ProtoMember(13)]
         public double LastRepairAttemptTime = 0; // Game time when last repair was attempted
 

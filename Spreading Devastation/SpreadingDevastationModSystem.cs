@@ -1273,6 +1273,12 @@ namespace SpreadingDevastation
                                 foreach (var offset in offsets)
                                 {
                                     BlockPos neighborPos = new BlockPos(pos.X + offset.X, pos.Y + offset.Y, pos.Z + offset.Z);
+
+                                    // Only count neighbors the chunk-bounded spread can reach
+                                    if (neighborPos.X < startX || neighborPos.X >= endX ||
+                                        neighborPos.Z < startZ || neighborPos.Z >= endZ)
+                                        continue;
+
                                     Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
 
                                     if (neighborBlock != null && neighborBlock.Id != 0 &&
@@ -1313,6 +1319,7 @@ namespace SpreadingDevastation
                 {
                     // No convertible blocks found anywhere - chunk is truly done
                     chunk.IsFullyDevastated = true;
+                    chunk.DevastationLevel = 1.0;
                     trulyDoneCount++;
                 }
                 else
@@ -1392,6 +1399,12 @@ namespace SpreadingDevastation
                             foreach (var offset in offsets)
                             {
                                 BlockPos neighborPos = new BlockPos(pos.X + offset.X, pos.Y + offset.Y, pos.Z + offset.Z);
+
+                                // Only count neighbors the chunk-bounded spread can reach
+                                if (neighborPos.X < startX || neighborPos.X >= endX ||
+                                    neighborPos.Z < startZ || neighborPos.Z >= endZ)
+                                    continue;
+
                                 Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
 
                                 if (neighborBlock != null && neighborBlock.Id != 0 &&
@@ -1430,6 +1443,7 @@ namespace SpreadingDevastation
             else if (!foundAnyConvertible)
             {
                 chunk.IsFullyDevastated = true;
+                chunk.DevastationLevel = 1.0;
                 DebugLog($"SpreadingDevastation: Lazy scan confirmed chunk ({chunk.ChunkX}, {chunk.ChunkZ}) is fully devastated");
             }
 
@@ -3536,7 +3550,9 @@ namespace SpreadingDevastation
                 {
                     MinQuantity = (int)(baseQuantity * config.ParticleDensityMultiplier),
                     AddQuantity = (int)(4 * config.ParticleDensityMultiplier),
-                    Color = ColorUtil.ToRgba((int)startAlpha, 140, 64, 34),
+                    // Dark rust-red mist. The first pass used (140, 64, 34) which read as
+                    // plain orange in game; this sits closer to the land smoke's darkness.
+                    Color = ColorUtil.ToRgba((int)startAlpha, 92, 34, 30),
                     MinPos = new Vec3d(0, 0, 0),
                     AddPos = new Vec3d(0.8, 0.3, 0.8),
                     MinVelocity = new Vec3f(-0.08f, 0.15f, -0.08f),
@@ -6019,6 +6035,14 @@ namespace SpreadingDevastation
             // by scanning for any remaining convertible blocks
             if (chunk.DevastationFrontier.Count == 0)
             {
+                // Throttle the thorough scan to once per 10 real seconds per chunk. It reads
+                // ~13k blocks, and running it every 500ms cycle for every empty-frontier
+                // chunk (the pre-1.4.2 behavior) held server ticks at 600ms+ whenever a few
+                // shoreline chunks were churning through stuck detection.
+                long nowMs = Environment.TickCount64;
+                if (nowMs < chunk.NextThoroughScanAtMs) return;
+                chunk.NextThoroughScanAtMs = nowMs + 10000;
+
                 // Do a thorough scan to find any remaining convertible blocks
                 if (TryFindRemainingConvertibleBlocks(chunk))
                 {
@@ -6036,8 +6060,11 @@ namespace SpreadingDevastation
                 }
                 else
                 {
-                    // No convertible blocks found - chunk is truly done
+                    // No convertible blocks found - chunk is truly done. Force full
+                    // devastation level: water-heavy chunks never reach the /5000 block
+                    // count, and without this their fog and red sky stayed faint.
                     chunk.IsFullyDevastated = true;
+                    chunk.DevastationLevel = 1.0;
                     DebugLog($"SpreadingDevastation: Chunk ({chunk.ChunkX}, {chunk.ChunkZ}) marked fully devastated after verification scan");
                     return;
                 }
@@ -6124,6 +6151,15 @@ namespace SpreadingDevastation
                     string devastatedBlock, regeneratesTo;
                     if (TryGetDevastatedForm(block, targetPos, out devastatedBlock, out regeneratesTo))
                     {
+                        // Dither the water edge: skip a share of surface-water candidates
+                        // this pass so the rust advances as a ragged, speckled film instead
+                        // of a solid straight-edged sweep. Skipped cells convert on later
+                        // passes when the frontier reaches them again.
+                        if (block.IsLiquid() && sapi.World.Rand.NextDouble() < 0.45)
+                        {
+                            continue;
+                        }
+
                         Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedBlock, "game"));
                         if (newBlock != null)
                         {
@@ -6215,9 +6251,23 @@ namespace SpreadingDevastation
                 }
 
                 // Check if this new block is at a chunk edge - if so, potentially start a bleed
-                if (config.ChunkEdgeBleedDepth > 0 && sapi.World.Rand.NextDouble() < config.ChunkEdgeBleedChance)
+                if (config.ChunkEdgeBleedDepth > 0)
                 {
-                    TryStartEdgeBleed(chunk, newBlock, startX, startZ, endX, endZ);
+                    double bleedChance = config.ChunkEdgeBleedChance;
+
+                    // Rust water bleeds across chunk borders much more eagerly: on open
+                    // water there is no terrain to hide the border, so without extra
+                    // tongues the rust stops in a dead-straight line until the next
+                    // chunk is claimed.
+                    if (sapi.World.BlockAccessor.GetBlock(newBlock).IsLiquid())
+                    {
+                        bleedChance = Math.Min(1.0, bleedChance * 3.0);
+                    }
+
+                    if (sapi.World.Rand.NextDouble() < bleedChance)
+                    {
+                        TryStartEdgeBleed(chunk, newBlock, startX, startZ, endX, endZ);
+                    }
                 }
             }
 
@@ -6282,6 +6332,7 @@ namespace SpreadingDevastation
             if (chunk.DevastationFrontier.Count == 0 && chunk.BlocksDevastated >= 1000)
             {
                 chunk.IsFullyDevastated = true;
+                chunk.DevastationLevel = 1.0;
             }
         }
 
@@ -6452,11 +6503,20 @@ namespace SpreadingDevastation
                     // Spawn smoke particles for devastation effect
                     SpawnDevastationParticles(adjacentPos, adjacentBlock.IsLiquid());
 
+                    // Water bleeds get randomized extra depth so the rust reaches across
+                    // chunk borders on lakes as tongues of varying length instead of a
+                    // uniform strip.
+                    int spreadBudget = config.ChunkEdgeBleedDepth - 1; // -1 because we just placed one
+                    if (adjacentBlock.IsLiquid())
+                    {
+                        spreadBudget += sapi.World.Rand.Next(0, config.ChunkEdgeBleedDepth * 2 + 1);
+                    }
+
                     // Add to bleed frontier with remaining spread budget
                     chunk.BleedFrontier.Add(new BleedBlock
                     {
                         Pos = adjacentPos.Copy(),
-                        RemainingSpread = config.ChunkEdgeBleedDepth - 1 // -1 because we just placed one
+                        RemainingSpread = spreadBudget
                     });
                 }
             }
@@ -6548,6 +6608,15 @@ namespace SpreadingDevastation
                     if (!TryGetDevastatedForm(targetBlock, targetPos, out string devastatedForm, out string regeneratesTo))
                     {
                         continue;
+                    }
+
+                    // Same water-edge dither as the main spread, so bleed tongues stay ragged.
+                    // Counts as found so the bleed block survives and retries next tick
+                    // instead of being pruned as a dead end.
+                    if (targetBlock.IsLiquid() && sapi.World.Rand.NextDouble() < 0.45)
+                    {
+                        foundTarget = true;
+                        break;
                     }
 
                     // Devastate the block
@@ -6660,6 +6729,15 @@ namespace SpreadingDevastation
                         foreach (var offset in offsets)
                         {
                             BlockPos neighborPos = new BlockPos(pos.X + offset.X, pos.Y + offset.Y, pos.Z + offset.Z);
+
+                            // Only count neighbors the chunk-bounded spread can actually reach.
+                            // A frontier whose only convertible neighbor is across the border
+                            // can never convert anything, and such fabricated frontiers kept
+                            // the stuck-repair loop churning full rescans forever.
+                            if (neighborPos.X < startX || neighborPos.X >= startX + CHUNK_SIZE ||
+                                neighborPos.Z < startZ || neighborPos.Z >= startZ + CHUNK_SIZE)
+                                continue;
+
                             Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
                             if (neighborBlock != null && neighborBlock.Id != 0 && !IsAlreadyDevastated(neighborBlock))
                             {
@@ -6784,6 +6862,7 @@ namespace SpreadingDevastation
 
             bool foundConvertible = false;
             int convertibleCount = 0;
+            int waterSeeded = 0;
             HashSet<long> addedFrontierPositions = new HashSet<long>();
 
             // Aggressive scan - check every 2nd block, wide Y range, NO constraints
@@ -6817,10 +6896,12 @@ namespace SpreadingDevastation
                         if (block == null || block.Id == 0) continue;
 
                         // Check if this is a convertible (non-devastated) block
-                        if (!IsAlreadyDevastated(block) && TryGetDevastatedForm(block, pos, out _, out _))
+                        if (!IsAlreadyDevastated(block) && TryGetDevastatedForm(block, pos, out string devForm, out _))
                         {
                             foundConvertible = true;
                             convertibleCount++;
+
+                            bool hasDevastatedNeighbor = false;
 
                             // Find adjacent devastated blocks to add to frontier
                             foreach (var offset in offsets)
@@ -6835,12 +6916,42 @@ namespace SpreadingDevastation
                                 Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
                                 if (neighborBlock != null && IsAlreadyDevastated(neighborBlock))
                                 {
+                                    hasDevastatedNeighbor = true;
+
                                     // This devastated block is adjacent to a convertible block - add to frontier
                                     long posKey = ((long)neighborPos.X << 40) | ((long)neighborPos.Y << 20) | (long)(neighborPos.Z & 0xFFFFF);
                                     if (!addedFrontierPositions.Contains(posKey))
                                     {
                                         addedFrontierPositions.Add(posKey);
                                         chunk.DevastationFrontier.Add(neighborPos.Copy());
+                                    }
+                                }
+                            }
+
+                            // Isolated water: a pond or lake surface no devastated block can
+                            // reach keeps this chunk un-done forever - the scan keeps finding
+                            // it, no frontier can be rebuilt, and the stuck detector churns
+                            // full rescans (the 1.4.1 tick-time collapse). Seed the rust
+                            // directly instead; the chunk is already devastated ground, so
+                            // its water succumbs on its own. Capped per scan so it reads as
+                            // a gradual taint, not a flood fill.
+                            if (!hasDevastatedNeighbor && block.IsLiquid() && waterSeeded < 2)
+                            {
+                                Block rustBlock = sapi.World.GetBlock(AssetLocation.Create(devForm, "game"));
+                                if (rustBlock != null)
+                                {
+                                    sapi.World.BlockAccessor.SetBlock(rustBlock.Id, pos);
+                                    PlayBlockConversionSound(block, pos);
+                                    SpawnDevastationParticles(pos, true);
+                                    chunk.BlocksDevastated++;
+                                    blockModificationsSinceLastSave++;
+                                    waterSeeded++;
+
+                                    long seedKey = ((long)pos.X << 40) | ((long)pos.Y << 20) | (long)(pos.Z & 0xFFFFF);
+                                    if (!addedFrontierPositions.Contains(seedKey))
+                                    {
+                                        addedFrontierPositions.Add(seedKey);
+                                        chunk.DevastationFrontier.Add(pos.Copy());
                                     }
                                 }
                             }
