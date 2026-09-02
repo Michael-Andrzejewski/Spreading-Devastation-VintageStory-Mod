@@ -84,6 +84,9 @@ Somewhere in every world (about 2,500 to 4,000 blocks from the map center) rises
 - The system skips already-devastated blocks to focus on spreading
 - Efficient retry logic ensures blocks are actually devastated (not wasted on already-corrupted areas)
 - Removed blocks are automatically cleaned from the source list
+- Heavy per-chunk work (spreading, full-chunk scans) is budgeted per server tick, so the cost stays flat no matter how many chunks are active at once
+- Block classification is cached per block type and chunk scans read chunk data directly, so a tick of spreading costs a fraction of what it did in 1.4.x (see `tools/bench` for the headless benchmark and its numbers)
+- Fully devastated chunks are recognised from their chunk palettes without a block scan, and world loads rebuild chunk frontiers a few chunks per tick within a time budget instead of rescanning every loaded chunk in one tick
 
 ### Tick Rate
 - The mod runs every **10 milliseconds** (100 times per second)

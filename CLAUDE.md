@@ -7,12 +7,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | File | Purpose |
 |------|---------|
 | `SpreadingDevastationModSystem.cs` | Core logic: spreading, metastasis, chunks, rift wards, particles |
+| `SpreadingDevastationModSystem.Fast.cs` | Performance layer: per-block-id classification cache, chunk-cursor block reads, palette shortcut, frontier hash index. Hot paths call these instead of the plain API |
 | `SpreadingDevastationModSystem.Commands.cs` | All `/dv` command handlers |
 | `SpreadingDevastationModSystem.Tests.cs` | In-game test suite (`/dv testsuite`) |
 | `SpreadingDevastationConfig.cs` | Configuration class with all settings |
 | `DataClasses.cs` | ProtoBuf data structures (DevastationSource, DevastatedChunk, etc.) |
 | `DevastationFogRenderer.cs` | Client-side fog/atmosphere rendering |
 | `DevastationMusicManager.cs` | Client-side ambient music for devastated areas |
+| `tools/bench/` | Headless dedicated-server benchmark (SDBench driver mod + run.sh + compare.py). Excluded from the mod build |
 
 ## Build Commands
 
@@ -156,6 +158,14 @@ When commands need multiple space-separated values, use `OptionalAll` instead of
 Use `OptionalAll` when the command accepts:
 - Multiple numeric values (e.g., `/dv fog color 0.5 0.3 0.2`)
 - Subcommands with their own arguments (e.g., `/dv chunk spawn interval 0.5 1.0`)
+
+## Performance Rules
+
+- Block reads inside scans and spread loops go through `GetBlockFast(x, y, z)` / `GetBlockIdFast`, never `BlockAccessor.GetBlock` per block. Call `ResetFastReader()` at the top of any tick listener that uses them.
+- Ask `GetBlockInfo(block)` (or `IsAlreadyDevastated` / `IsConvertibleAt` / `TryResolveDevastation`) instead of matching block code strings; `ComputeDevastatedForm` is the only place that parses codes. A conversion that rolls a random variant must set `usedRandom = true` there or the cache will freeze one roll.
+- Frontier membership: use `FrontierAdd` / `FrontierContains` / `FrontierRemoveFirstMatches`; the list may still be replaced wholesale (load, commands) and the index rebuilds itself.
+- Water surfaces live in the fluid layer. Place fluid blocks with `PlaceBlockFast` (fluid layer only); the chunk palette shortcut checks the fluid palette separately.
+- Benchmark any change to the spread loop with `tools/bench` (speed 20 = storm-time load). Throughput (blocks per second) must not move; only cost per tick should.
 
 ## Common Gotchas
 

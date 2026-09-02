@@ -128,11 +128,8 @@ namespace SpreadingDevastation
         private double lastStormSpawnTime = 0; // Last game time when storm spawning occurred
         private bool wasStormActiveLastTick = false; // Track storm state transitions
 
-        // Performance optimization: Terrain height cache to avoid expensive GetTerrainMapheightAt calls
-        private Dictionary<long, int> terrainHeightCache = new Dictionary<long, int>();
-        private const int TERRAIN_CACHE_MAX_SIZE = 10000; // Max entries before clearing
-        private int terrainCacheHits = 0;
-        private int terrainCacheMisses = 0;
+        // Terrain heights are read straight from the map chunk arrays through the fast reader
+        // in SpreadingDevastationModSystem.Fast.cs (no per-lookup allocation, no cache to go stale)
 
         public override void Start(ICoreAPI api)
         {
@@ -1198,152 +1195,29 @@ namespace SpreadingDevastation
         {
             if (devastatedChunks == null || devastatedChunks.Count == 0) return;
 
-            int rebuiltCount = 0;
-            int trulyDoneCount = 0;
-
-            // Unrepairable amnesty: pre-1.4.4 the repair path burned its 5 attempts on
-            // chunks that were merely unloaded (their blocks read as air), wrongly branding
-            // healthy chunks unrepairable forever. Re-evaluate them each load; genuinely
-            // stuck chunks re-earn the flag quickly and cheaply under the fixed logic.
-            foreach (var c in devastatedChunks.Values)
-            {
-                if (c.IsUnrepairable)
-                {
-                    c.IsUnrepairable = false;
-                    c.RepairAttemptCount = 0;
-                }
-            }
-
-            var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
-
-            int skippedNotLoaded = 0;
-
+            int queued = 0;
             foreach (var chunk in devastatedChunks.Values)
             {
-                // Skip chunks marked unrepairable - they've been abandoned
-                if (chunk.IsUnrepairable) continue;
-
-                // Check if the chunk is actually loaded before scanning
-                // If not loaded, skip it - it will be rebuilt lazily when accessed
-                var worldChunk = sapi.World.BlockAccessor.GetChunk(chunk.ChunkX, 0, chunk.ChunkZ);
-                if (worldChunk == null)
+                // Unrepairable amnesty: pre-1.4.4 the repair path burned its 5 attempts on
+                // chunks that were merely unloaded (their blocks read as air), wrongly branding
+                // healthy chunks unrepairable forever. Re-evaluate them each load; genuinely
+                // stuck chunks re-earn the flag quickly and cheaply under the fixed logic.
+                if (chunk.IsUnrepairable)
                 {
-                    // Chunk not loaded - mark for lazy rebuild later
-                    chunk.FrontierInitialized = false;
-                    skippedNotLoaded++;
-                    continue;
+                    chunk.IsUnrepairable = false;
+                    chunk.RepairAttemptCount = 0;
                 }
 
-                // Rebuild frontier for this loaded chunk
-                chunk.IsFullyDevastated = false;
-                chunk.FrontierInitialized = true;
-                chunk.DevastationFrontier = new List<BlockPos>();
-                chunk.ConsecutiveEmptyFrontierChecks = 0;
-                chunk.RepairAttemptCount = 0;
-
-                // Scan chunk to find devastated blocks that have convertible neighbors
-                int startX = chunk.ChunkX * CHUNK_SIZE;
-                int startZ = chunk.ChunkZ * CHUNK_SIZE;
-                int endX = startX + CHUNK_SIZE;
-                int endZ = startZ + CHUNK_SIZE;
-
-                HashSet<long> addedPositions = new HashSet<long>();
-                bool foundAnyConvertible = false;
-
-                // Scan every 2nd block for efficiency
-                for (int x = startX; x < endX; x += 2)
-                {
-                    for (int z = startZ; z < endZ; z += 2)
-                    {
-                        int surfaceY = GetCachedTerrainHeight(x, z);
-                        if (surfaceY <= 0) surfaceY = 100;
-
-                        // Wide vertical range
-                        int minY = Math.Max(1, surfaceY - 20);
-                        int maxY = Math.Min(255, surfaceY + 30);
-
-                        // One extra probe at the water surface: over deep water the scanned Y
-                        // range hugs the lake/sea floor and would miss the rust surface layer
-                        int waterY = GetWaterSurfaceY(x, z);
-                        for (int y = minY; y <= maxY + 1; y++)
-                        {
-                            int scanY = y;
-                            if (y == maxY + 1)
-                            {
-                                if (waterY <= maxY) break;
-                                scanY = waterY;
-                            }
-                            BlockPos pos = new BlockPos(x, scanY, z);
-                            Block block = sapi.World.BlockAccessor.GetBlock(pos);
-
-                            if (block == null || block.Id == 0) continue;
-
-                            // Look for DEVASTATED blocks that have convertible neighbors
-                            if (IsAlreadyDevastated(block))
-                            {
-                                bool hasConvertibleNeighbor = false;
-
-                                foreach (var offset in offsets)
-                                {
-                                    BlockPos neighborPos = new BlockPos(pos.X + offset.X, pos.Y + offset.Y, pos.Z + offset.Z);
-
-                                    // Only count neighbors the chunk-bounded spread can reach
-                                    if (neighborPos.X < startX || neighborPos.X >= endX ||
-                                        neighborPos.Z < startZ || neighborPos.Z >= endZ)
-                                        continue;
-
-                                    Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
-
-                                    if (neighborBlock != null && neighborBlock.Id != 0 &&
-                                        !IsAlreadyDevastated(neighborBlock) &&
-                                        TryGetDevastatedForm(neighborBlock, neighborPos, out _, out _))
-                                    {
-                                        hasConvertibleNeighbor = true;
-                                        foundAnyConvertible = true;
-                                        break;
-                                    }
-                                }
-
-                                if (hasConvertibleNeighbor)
-                                {
-                                    long posKey = ((long)pos.X << 40) | ((long)pos.Y << 20) | (long)(pos.Z & 0xFFFFF);
-                                    if (!addedPositions.Contains(posKey))
-                                    {
-                                        addedPositions.Add(posKey);
-                                        chunk.DevastationFrontier.Add(pos.Copy());
-                                    }
-                                }
-                            }
-                            // Also check if this block itself is convertible (for chunks with no devastation yet)
-                            else if (!foundAnyConvertible && TryGetDevastatedForm(block, pos, out _, out _))
-                            {
-                                foundAnyConvertible = true;
-                            }
-                        }
-                    }
-                }
-
-                if (chunk.DevastationFrontier.Count > 0)
-                {
-                    rebuiltCount++;
-                    DebugLog($"SpreadingDevastation: Rebuilt frontier for chunk ({chunk.ChunkX}, {chunk.ChunkZ}) with {chunk.DevastationFrontier.Count} blocks on load");
-                }
-                else if (!foundAnyConvertible)
-                {
-                    // No convertible blocks found anywhere - chunk is truly done
-                    chunk.IsFullyDevastated = true;
-                    chunk.DevastationLevel = 1.0;
-                    trulyDoneCount++;
-                }
-                else
-                {
-                    // Found convertible blocks but no devastated blocks adjacent to them
-                    // This shouldn't happen normally, but leave chunk active for stuck detection
-                    sapi.Logger.Warning($"SpreadingDevastation: Chunk ({chunk.ChunkX}, {chunk.ChunkZ}) has convertible blocks but no adjacent devastation - may need manual fix");
-                }
+                // Every chunk gets its frontier rebuilt from the actual world state by the
+                // lazy path in ProcessDevastatedChunks, a time-budgeted batch per tick, as
+                // soon as its chunk column is loaded. Loaded chunks used to be rescanned right
+                // here in a single pass, so one tick paid for every loaded devastated chunk
+                // at once. The scan itself is unchanged.
+                chunk.FrontierInitialized = false;
+                queued++;
             }
 
-            sapi.Logger.Notification($"SpreadingDevastation: On load - rebuilt {rebuiltCount} chunk frontiers, {trulyDoneCount} fully devastated, {skippedNotLoaded} pending (not yet loaded)");
+            sapi.Logger.Notification($"SpreadingDevastation: On load - queued {queued} devastated chunks for frontier rebuild (a few per tick, as their chunks are loaded)");
         }
 
         /// <summary>
@@ -1369,13 +1243,23 @@ namespace SpreadingDevastation
             chunk.ConsecutiveEmptyFrontierChecks = 0;
             chunk.RepairAttemptCount = 0;
 
+            // Palette shortcut: when no block id anywhere in this column can convert, the scan
+            // below cannot find a frontier and would conclude "fully devastated". Same answer,
+            // without reading 13k blocks. This is the common case for long-finished chunks.
+            if (!ColumnMayContainConvertible(chunk.ChunkX, chunk.ChunkZ))
+            {
+                chunk.IsFullyDevastated = true;
+                chunk.DevastationLevel = 1.0;
+                DebugLog($"SpreadingDevastation: Lazy scan (palette) confirmed chunk ({chunk.ChunkX}, {chunk.ChunkZ}) is fully devastated");
+                return true;
+            }
+
             // Scan chunk to find devastated blocks that have convertible neighbors
             int startX = chunk.ChunkX * CHUNK_SIZE;
             int startZ = chunk.ChunkZ * CHUNK_SIZE;
             int endX = startX + CHUNK_SIZE;
             int endZ = startZ + CHUNK_SIZE;
 
-            HashSet<long> addedPositions = new HashSet<long>();
             bool foundAnyConvertible = false;
 
             // Scan every 2nd block for efficiency
@@ -1400,29 +1284,27 @@ namespace SpreadingDevastation
                             if (waterY <= maxY) break;
                             scanY = waterY;
                         }
-                        BlockPos pos = new BlockPos(x, scanY, z);
-                        Block block = sapi.World.BlockAccessor.GetBlock(pos);
+                        Block block = GetBlockFast(x, scanY, z);
 
                         if (block == null || block.Id == 0) continue;
 
-                        if (IsAlreadyDevastated(block))
+                        if (GetBlockInfo(block).IsDevastated)
                         {
                             bool hasConvertibleNeighbor = false;
 
-                            foreach (var offset in offsets)
+                            for (int oi = 0; oi < offsets.Length; oi++)
                             {
-                                BlockPos neighborPos = new BlockPos(pos.X + offset.X, pos.Y + offset.Y, pos.Z + offset.Z);
+                                var offset = offsets[oi];
+                                int nx = x + offset.X, ny = scanY + offset.Y, nz = z + offset.Z;
 
                                 // Only count neighbors the chunk-bounded spread can reach
-                                if (neighborPos.X < startX || neighborPos.X >= endX ||
-                                    neighborPos.Z < startZ || neighborPos.Z >= endZ)
-                                    continue;
+                                if (nx < startX || nx >= endX || nz < startZ || nz >= endZ) continue;
 
-                                Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
+                                Block neighborBlock = GetBlockFast(nx, ny, nz);
 
                                 if (neighborBlock != null && neighborBlock.Id != 0 &&
-                                    !IsAlreadyDevastated(neighborBlock) &&
-                                    TryGetDevastatedForm(neighborBlock, neighborPos, out _, out _))
+                                    !GetBlockInfo(neighborBlock).IsDevastated &&
+                                    IsConvertibleAt(neighborBlock, nx, ny, nz))
                                 {
                                     hasConvertibleNeighbor = true;
                                     foundAnyConvertible = true;
@@ -1432,16 +1314,11 @@ namespace SpreadingDevastation
 
                             if (hasConvertibleNeighbor)
                             {
-                                long posKey = ((long)pos.X << 40) | ((long)pos.Y << 20) | (long)(pos.Z & 0xFFFFF);
-                                if (!addedPositions.Contains(posKey))
-                                {
-                                    addedPositions.Add(posKey);
-                                    chunk.DevastationFrontier.Add(pos.Copy());
-                                }
+                                FrontierAdd(chunk, new BlockPos(x, scanY, z));
                             }
                         }
                         // Also check if this block itself is convertible (for chunks with no devastation yet)
-                        else if (!foundAnyConvertible && TryGetDevastatedForm(block, pos, out _, out _))
+                        else if (!foundAnyConvertible && IsConvertibleAt(block, x, scanY, z))
                         {
                             foundAnyConvertible = true;
                         }
@@ -1498,6 +1375,8 @@ namespace SpreadingDevastation
             if (isPaused) return;
             if (sapi == null) return;
             if (devastationSources == null || devastationSources.Count == 0) return;
+
+            ResetFastReader();
 
             try
             {
@@ -1585,12 +1464,25 @@ namespace SpreadingDevastation
                     if (!source.IsHealing && !source.IsSaturated)
                     {
                         // Spawn metastasis when we've devastated enough blocks AND radius has reached max
-                        if (source.BlocksSinceLastMetastasis >= source.MetastasisThreshold && 
+                        if (source.BlocksSinceLastMetastasis >= source.MetastasisThreshold &&
                             source.CurrentRadius >= source.Range)
                         {
-                            // Check actual saturation in the area
-                            double saturation = CalculateLocalDevastationPercent(source.Pos.ToVec3d(), source.CurrentRadius);
-                            
+                            // Check actual saturation in the area. The scan reads every block in
+                            // the source's sphere, so reuse the answer for half a second instead
+                            // of repeating it on every 10ms tick until the child spawns.
+                            long nowMs = Environment.TickCount64;
+                            double saturation;
+                            if (source.LastSaturation >= 0 && nowMs - source.LastSaturationCheckMs < 500)
+                            {
+                                saturation = source.LastSaturation;
+                            }
+                            else
+                            {
+                                saturation = CalculateLocalDevastationPercent(source.Pos.ToVec3d(), source.CurrentRadius);
+                                source.LastSaturation = saturation;
+                                source.LastSaturationCheckMs = nowMs;
+                            }
+
                             if (saturation >= config.SaturationThreshold)
                             {
                                 TrySpawnSingleChild(source, currentGameTime);
@@ -1678,59 +1570,55 @@ namespace SpreadingDevastation
 
             int devastatedCount = 0;
             int maxAttempts = effectiveAmount * 5; // Try up to 5 times per block we want to devastate
-            
+            var rand = sapi.World.Rand;
+
             for (int attempt = 0; attempt < maxAttempts && devastatedCount < effectiveAmount; attempt++)
             {
                 // Generate distance-weighted random offset
                 // Weight towards closer blocks for natural outward spreading
                 double distance = GenerateWeightedDistance(source.CurrentRadius);
-                
+
                 // Convert distance to actual offset with random direction
-                double angle = sapi.World.Rand.Next(360) * Math.PI / 180.0;
-                double angleY = (sapi.World.Rand.Next(180) - 90) * Math.PI / 180.0;
+                double angle = rand.Next(360) * Math.PI / 180.0;
+                double angleY = (rand.Next(180) - 90) * Math.PI / 180.0;
 
                 int offsetX = (int)(distance * Math.Cos(angle) * Math.Cos(angleY));
                 int offsetY = (int)(distance * Math.Sin(angleY));
                 int offsetZ = (int)(distance * Math.Sin(angle) * Math.Cos(angleY));
 
-                // Calculate the target position
-                BlockPos targetPos = new BlockPos(
-                    (int)position.X + offsetX,
-                    (int)position.Y + offsetY,
-                    (int)position.Z + offsetZ
-                );
+                int tx = (int)position.X + offsetX;
+                int ty = (int)position.Y + offsetY;
+                int tz = (int)position.Z + offsetZ;
 
                 // Get the block at this position
-                Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
-                
+                Block block = GetBlockFast(tx, ty, tz);
+
                 if (block.Id == 0) continue; // Skip air blocks, try again
 
                 // Check if already devastated
-                if (IsAlreadyDevastated(block))
+                var info = GetBlockInfo(block);
+                if (info.IsDevastated)
                 {
                     continue; // Already devastated, try again
                 }
 
                 // Check if protected by rift ward
-                if (IsBlockProtectedByRiftWard(targetPos))
+                if (IsBlockProtectedByRiftWard(tx, ty, tz))
                 {
                     continue; // Protected by rift ward, try again
                 }
 
-                string devastatedBlock = "";
-                string regeneratesTo = "";
-
-                if (TryGetDevastatedForm(block, targetPos, out devastatedBlock, out regeneratesTo))
+                if (TryResolveDevastation(block, tx, ty, tz, out Block newBlock, out _, out _))
                 {
-                    Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedBlock, "game"));
                     if (newBlock == null || newBlock.Id == 0) continue;
-                    sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
+                    BlockPos targetPos = new BlockPos(tx, ty, tz);
+                    PlaceBlockFast(newBlock, targetPos);
 
                     // Play conversion sound for the original block type
                     PlayBlockConversionSound(block, targetPos);
 
                     // Spawn smoke particles for devastation effect
-                    SpawnDevastationParticles(targetPos, block.IsLiquid());
+                    SpawnDevastationParticles(targetPos, info.IsLiquid);
 
                     devastatedCount++;
                     blockModificationsSinceLastSave++;
@@ -1782,7 +1670,7 @@ namespace SpreadingDevastation
                     (int)position.Z + offsetZ
                 );
 
-                Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
+                Block block = GetBlockFast(targetPos);
                 
                 if (block.Id == 0) continue;
 
@@ -1807,7 +1695,7 @@ namespace SpreadingDevastation
                         Block newBlock = sapi.World.GetBlock(new AssetLocation("game", healedBlock));
                         if (newBlock != null)
                         {
-                            sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
+                            PlaceBlockFast(newBlock, targetPos);
                         }
                     }
 
@@ -2141,15 +2029,8 @@ namespace SpreadingDevastation
 
         private bool IsAlreadyDevastated(Block block)
         {
-            if (block == null || block.Code == null) return false;
-            
-            string path = block.Code.Path;
-            return path.StartsWith("devastatedsoil-") ||
-                   path.StartsWith("drock") ||
-                   path.StartsWith("devastationgrowth-") ||
-                   path.StartsWith("devgrowth-") ||
-                   path.StartsWith("rustwater-") ||
-                   path.StartsWith("rustsaltwater-");
+            // Answer cached per block id (see SpreadingDevastationModSystem.Fast.cs)
+            return GetBlockInfo(block).IsDevastated;
         }
 
         /// <summary>
@@ -2161,7 +2042,9 @@ namespace SpreadingDevastation
             int devastatedCount = 0;
             int totalConvertibleCount = 0;
             int sampleRadius = (int)Math.Ceiling(radius);
-            
+            double radiusSq = radius * radius;
+            int px = (int)position.X, py = (int)position.Y, pz = (int)position.Z;
+
             // Sample blocks in a sphere around the position
             for (int x = -sampleRadius; x <= sampleRadius; x++)
             {
@@ -2170,65 +2053,43 @@ namespace SpreadingDevastation
                     for (int z = -sampleRadius; z <= sampleRadius; z++)
                     {
                         // Check if within sphere
-                        double dist = Math.Sqrt(x * x + y * y + z * z);
-                        if (dist > radius) continue;
-                        
-                        BlockPos targetPos = new BlockPos(
-                            (int)position.X + x,
-                            (int)position.Y + y,
-                            (int)position.Z + z
-                        );
-                        
-                        Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
+                        if (x * x + y * y + z * z > radiusSq) continue;
+
+                        int wx = px + x, wy = py + y, wz = pz + z;
+                        Block block = GetBlockFast(wx, wy, wz);
                         if (block == null || block.Id == 0) continue; // Skip air
-                        
+
                         // Check if this block is devastated
-                        if (IsAlreadyDevastated(block))
+                        if (GetBlockInfo(block).IsDevastated)
                         {
                             devastatedCount++;
                             totalConvertibleCount++;
                         }
                         // Check if this block CAN be devastated
-                        else if (TryGetDevastatedForm(block, targetPos, out _, out _))
+                        else if (IsConvertibleAt(block, wx, wy, wz))
                         {
                             totalConvertibleCount++;
                         }
                     }
                 }
             }
-            
+
             if (totalConvertibleCount == 0) return 1.0; // Nothing to devastate = fully saturated
             return (double)devastatedCount / totalConvertibleCount;
         }
 
-        // Reusable BlockPos for air adjacency checks (avoids allocations)
-        private BlockPos tmpAirCheckPos = new BlockPos(0, 0, 0, 0);
-
         /// <summary>
         /// Checks if a position is adjacent to at least one air block.
-        /// Uses reusable BlockPos to avoid allocations.
         /// </summary>
         private bool IsAdjacentToAir(BlockPos pos)
         {
-            // Check all 6 cardinal directions using reusable BlockPos
-            // +X
-            tmpAirCheckPos.Set(pos.X + 1, pos.Y, pos.Z);
-            if (sapi.World.BlockAccessor.GetBlock(tmpAirCheckPos)?.Id == 0) return true;
-            // -X
-            tmpAirCheckPos.Set(pos.X - 1, pos.Y, pos.Z);
-            if (sapi.World.BlockAccessor.GetBlock(tmpAirCheckPos)?.Id == 0) return true;
-            // +Y
-            tmpAirCheckPos.Set(pos.X, pos.Y + 1, pos.Z);
-            if (sapi.World.BlockAccessor.GetBlock(tmpAirCheckPos)?.Id == 0) return true;
-            // -Y
-            tmpAirCheckPos.Set(pos.X, pos.Y - 1, pos.Z);
-            if (sapi.World.BlockAccessor.GetBlock(tmpAirCheckPos)?.Id == 0) return true;
-            // +Z
-            tmpAirCheckPos.Set(pos.X, pos.Y, pos.Z + 1);
-            if (sapi.World.BlockAccessor.GetBlock(tmpAirCheckPos)?.Id == 0) return true;
-            // -Z
-            tmpAirCheckPos.Set(pos.X, pos.Y, pos.Z - 1);
-            if (sapi.World.BlockAccessor.GetBlock(tmpAirCheckPos)?.Id == 0) return true;
+            // Check all 6 cardinal directions
+            if (GetBlockIdFast(pos.X + 1, pos.Y, pos.Z) == 0) return true;
+            if (GetBlockIdFast(pos.X - 1, pos.Y, pos.Z) == 0) return true;
+            if (GetBlockIdFast(pos.X, pos.Y + 1, pos.Z) == 0) return true;
+            if (GetBlockIdFast(pos.X, pos.Y - 1, pos.Z) == 0) return true;
+            if (GetBlockIdFast(pos.X, pos.Y, pos.Z + 1) == 0) return true;
+            if (GetBlockIdFast(pos.X, pos.Y, pos.Z - 1) == 0) return true;
 
             return false;
         }
@@ -2477,27 +2338,28 @@ namespace SpreadingDevastation
         private int CountNonDevastatedNearby(BlockPos pos, int radius)
         {
             int count = 0;
-            
+
             for (int x = -radius; x <= radius; x++)
             {
                 for (int y = -radius; y <= radius; y++)
                 {
                     for (int z = -radius; z <= radius; z++)
                     {
-                        BlockPos targetPos = new BlockPos(pos.X + x, pos.Y + y, pos.Z + z);
-                        Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
-                        
+                        Block block = GetBlockFast(pos.X + x, pos.Y + y, pos.Z + z);
+
                         if (block == null || block.Id == 0) continue;
-                        if (IsAlreadyDevastated(block)) continue;
-                        
-                        if (TryGetDevastatedForm(block, out _, out _))
+                        var info = GetBlockInfo(block);
+                        if (info.IsDevastated) continue;
+
+                        // Block-only conversion check (water is deliberately excluded here)
+                        if (info.ConvertKind != 0)
                         {
                             count++;
                         }
                     }
                 }
             }
-            
+
             return count;
         }
 
@@ -2655,11 +2517,11 @@ namespace SpreadingDevastation
         /// </summary>
         private int GetWaterSurfaceY(int x, int z)
         {
-            int rainY = sapi.World.BlockAccessor.GetRainMapHeightAt(x, z);
+            int rainY = GetRainHeightFast(x, z);
             if (rainY <= 0) return -1;
 
-            Block block = sapi.World.BlockAccessor.GetBlock(new BlockPos(x, rainY, z));
-            return (block != null && block.IsLiquid()) ? rainY : -1;
+            Block block = GetBlockFast(x, rainY, z);
+            return (block != null && GetBlockInfo(block).IsLiquid) ? rainY : -1;
         }
 
         /// <summary>
@@ -2671,16 +2533,8 @@ namespace SpreadingDevastation
         private bool IsDevastatableWaterSurface(Block block, BlockPos pos)
         {
             if (block?.Code == null || pos == null || sapi == null) return false;
-            if (block.Code.Domain != "game") return false;
-
-            string path = block.Code.Path;
-            if (!path.StartsWith("water-still-") && !path.StartsWith("saltwater-still-")) return false;
-
-            // Must be the topmost water block: no fluid (more water, ice) and no solid above.
-            // Water itself has Replaceable 9500, so liquids must be excluded explicitly.
-            Block above = sapi.World.BlockAccessor.GetBlock(pos.UpCopy());
-            if (above == null || above.IsLiquid()) return false;
-            return above.Id == 0 || above.Replaceable >= 6000;
+            // Block-type part is cached per id; only the "nothing above it" check reads the world
+            return IsWaterSurfaceAt(GetBlockInfo(block), pos.X, pos.Y, pos.Z);
         }
 
         /// <summary>
@@ -2695,21 +2549,50 @@ namespace SpreadingDevastation
         {
             if (TryGetDevastatedForm(block, out devastatedBlock, out regeneratesTo)) return true;
 
-            if (IsDevastatableWaterSurface(block, pos))
+            var info = GetBlockInfo(block);
+            if (pos != null && sapi != null && IsWaterSurfaceAt(info, pos.X, pos.Y, pos.Z))
             {
                 // water-still-7 -> rustwater-still-7, saltwater-still-7 -> rustsaltwater-still-7
-                devastatedBlock = "spreadingdevastation:rust" + block.Code.Path;
-                regeneratesTo = block.Code.Path;
+                devastatedBlock = info.WaterForm;
+                regeneratesTo = info.WaterRegen;
                 return true;
             }
 
             return false;
         }
 
+        /// <summary>
+        /// Block-only conversion lookup. The answer is computed once per block id by
+        /// ComputeDevastatedForm and cached; the few conversions that pick a random variant are
+        /// re-rolled on every call exactly as before.
+        /// </summary>
         private bool TryGetDevastatedForm(Block block, out string devastatedBlock, out string regeneratesTo)
+        {
+            var info = GetBlockInfo(block);
+            switch (info.ConvertKind)
+            {
+                case 1:
+                    devastatedBlock = info.DevastatedForm;
+                    regeneratesTo = info.RegeneratesTo;
+                    return true;
+                case 2:
+                    return ComputeDevastatedForm(block, out devastatedBlock, out regeneratesTo, out _);
+                default:
+                    devastatedBlock = "";
+                    regeneratesTo = "";
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// The full conversion table. usedRandom is set when the chosen variant depends on a
+        /// random roll, so the cache knows not to store that result.
+        /// </summary>
+        private bool ComputeDevastatedForm(Block block, out string devastatedBlock, out string regeneratesTo, out bool usedRandom)
         {
             devastatedBlock = "";
             regeneratesTo = "";
+            usedRandom = false;
 
             // Never convert this mod's own blocks (machine core, mini rift wards).
             // The machine core in particular must only disappear via a player breaking it.
@@ -2892,6 +2775,7 @@ namespace SpreadingDevastation
             else if (path.StartsWith("supportbeam-") && !path.Contains("aged") && !path.Contains("tarnishedmetal"))
             {
                 // Random chance for veryaged vs aged
+                usedRandom = true;
                 devastatedBlock = sapi?.World?.Rand?.NextDouble() < 0.3 ? "supportbeam-veryaged" : "supportbeam-aged";
                 regeneratesTo = "none";
             }
@@ -3038,12 +2922,14 @@ namespace SpreadingDevastation
             // Trapdoors: trapdoor-{solid|window}-{wood}-1 -> trapdoor-{solid|window}-aged-{1-4}
             else if (path.StartsWith("trapdoor-solid-") && !path.Contains("aged") && !path.Contains("rusted") && !path.Contains("iron"))
             {
+                usedRandom = true;
                 int damageLevel = sapi?.World?.Rand?.Next(1, 5) ?? 1;
                 devastatedBlock = $"trapdoor-solid-aged-{damageLevel}";
                 regeneratesTo = "none";
             }
             else if (path.StartsWith("trapdoor-window-") && !path.Contains("aged"))
             {
+                usedRandom = true;
                 int damageLevel = sapi?.World?.Rand?.Next(1, 5) ?? 1;
                 devastatedBlock = $"trapdoor-window-aged-{damageLevel}";
                 regeneratesTo = "none";
@@ -3079,6 +2965,7 @@ namespace SpreadingDevastation
             // Display cases: displaycase-generic -> displaycase-aged{1-4}
             else if (path == "displaycase-generic")
             {
+                usedRandom = true;
                 int variant = sapi?.World?.Rand?.Next(1, 5) ?? 1;
                 devastatedBlock = $"displaycase-aged{variant}";
                 regeneratesTo = "none";
@@ -3086,6 +2973,7 @@ namespace SpreadingDevastation
             // Tall display cases: talldisplaycase-generic -> talldisplaycase-aged{1-5}
             else if (path == "talldisplaycase-generic")
             {
+                usedRandom = true;
                 int variant = sapi?.World?.Rand?.Next(1, 6) ?? 1;
                 devastatedBlock = $"talldisplaycase-aged{variant}";
                 regeneratesTo = "none";
@@ -3340,6 +3228,12 @@ namespace SpreadingDevastation
         /// </summary>
         private string GetBlockConversionSoundType(Block block)
         {
+            // Cached per block id (see SpreadingDevastationModSystem.Fast.cs)
+            return GetBlockInfo(block).SoundType;
+        }
+
+        private string ComputeBlockConversionSoundType(Block block)
+        {
             if (block == null) return "soil"; // Default fallback
 
             string path = block.Code.Path;
@@ -3455,7 +3349,7 @@ namespace SpreadingDevastation
             if (config != null && !config.EnableConversionSounds) return;
 
             string soundType = GetBlockConversionSoundType(originalBlock);
-            AssetLocation soundLoc = new AssetLocation("spreadingdevastation", $"sounds/block/convert-{soundType}");
+            AssetLocation soundLoc = GetConversionSoundLocation(soundType);
 
             // Play sound at block position with slight pitch randomization
             // Range of 32 blocks, volume controlled by config
@@ -3765,8 +3659,7 @@ namespace SpreadingDevastation
             {
                 if (sapi == null) return false;
 
-                BlockPos abovePos = pos.UpCopy();
-                Block blockAbove = sapi.World.BlockAccessor.GetBlock(abovePos);
+                Block blockAbove = GetBlockFast(pos.X, pos.Y + 1, pos.Z);
 
                 // Check if block above is air or a replaceable block (plants, snow, etc.)
                 return blockAbove == null || blockAbove.Id == 0 || blockAbove.Replaceable >= 6000;
@@ -3986,14 +3879,12 @@ namespace SpreadingDevastation
 
                 for (int y = startY; y >= minY; y--)
                 {
-                    BlockPos pos = new BlockPos(x, y, z);
-                    Block block = sapi.World.BlockAccessor.GetBlock(pos);
+                    Block block = GetBlockFast(x, y, z);
 
                     if (block != null && block.Id != 0 && !block.IsLiquid() && block.Replaceable < 6000)
                     {
                         // Found a solid block - check if there's air above
-                        BlockPos abovePos = pos.UpCopy();
-                        Block blockAbove = sapi.World.BlockAccessor.GetBlock(abovePos);
+                        Block blockAbove = GetBlockFast(x, y + 1, z);
                         if (blockAbove == null || blockAbove.Id == 0 || blockAbove.Replaceable >= 6000)
                         {
                             return y;
@@ -4045,7 +3936,12 @@ namespace SpreadingDevastation
         // front keeps widening), and the unbudgeted loop pushed server ticks past 1500ms.
         // The cursor rotates through the chunk list so every chunk gets turns fairly.
         private const int MAX_SPREAD_CHUNKS_PER_TICK = 12;
-        private const int MAX_FRONTIER_REBUILDS_PER_TICK = 2;
+        // Frontier rebuilds: always at least this many per tick (the pre-1.5 fixed cap), and as
+        // many more as fit before the tick has spent REBUILD_TIME_BUDGET_MS. Fully devastated
+        // chunks answer from their palettes in microseconds, so the queue a world load leaves
+        // behind drains in a few ticks without any single tick paying for all of it.
+        private const int MIN_FRONTIER_REBUILDS_PER_TICK = 2;
+        private const double REBUILD_TIME_BUDGET_MS = 12.0;
         private int chunkProcessCursor = 0;
 
         private void ProcessDevastatedChunks(float dt)
@@ -4063,6 +3959,7 @@ namespace SpreadingDevastation
             }
 
             perfStopwatch.Restart();
+            ResetFastReader();
 
             try
             {
@@ -4090,14 +3987,17 @@ namespace SpreadingDevastation
                 // Snapshot + rotating cursor: every chunk gets the cheap work every tick
                 // (entity spawns), but the heavy work (spreading, full-chunk scans) is
                 // capped per tick so the cost stays flat regardless of how many chunks
-                // are active at once.
-                var chunkSnapshot = devastatedChunks.Values.ToList();
+                // are active at once. One reusable buffer instead of a fresh list per tick.
+                var chunkSnapshot = chunkSnapshotBuffer;
+                chunkSnapshot.Clear();
+                chunkSnapshot.AddRange(devastatedChunks.Values);
                 int chunkCount = chunkSnapshot.Count;
                 if (chunkProcessCursor >= chunkCount) chunkProcessCursor = 0;
 
                 int spreadsThisTick = 0;
                 int rebuildsThisTick = 0;
                 int lastBudgetedSlot = -1;
+                var blockAccessor = sapi.World.BlockAccessor;
 
                 for (int k = 0; k < chunkCount; k++)
                 {
@@ -4109,14 +4009,15 @@ namespace SpreadingDevastation
                     // Skip unloaded chunks entirely. Reading an unloaded chunk returns air,
                     // which silently wipes the frontier (every neighbor looks exhausted) and
                     // then feeds the chunk into the stuck-repair churn as "0 blocks" forever.
-                    if (sapi.World.BlockAccessor.GetChunk(chunk.ChunkX, 0, chunk.ChunkZ) == null) continue;
+                    if (blockAccessor.GetChunk(chunk.ChunkX, 0, chunk.ChunkZ) == null) continue;
 
-                    // Lazy frontier rebuild for chunks that weren't loaded during initial
-                    // rebuild. Budgeted separately: each rebuild reads ~13k blocks, and one
-                    // boat ride can stream in many pending chunks in the same tick.
+                    // Lazy frontier rebuild for chunks that were not scanned yet (world load,
+                    // chunks streaming in). Budgeted by time: at least a couple per tick, more
+                    // while the tick still has time to spare.
                     if (!chunk.FrontierInitialized && !chunk.IsUnrepairable)
                     {
-                        if (rebuildsThisTick >= MAX_FRONTIER_REBUILDS_PER_TICK) continue;
+                        if (rebuildsThisTick >= MIN_FRONTIER_REBUILDS_PER_TICK &&
+                            perfStopwatch.Elapsed.TotalMilliseconds >= REBUILD_TIME_BUDGET_MS) continue;
                         rebuildsThisTick++;
                         if (!TryRebuildChunkFrontierLazy(chunk)) continue;
                     }
@@ -4170,6 +4071,8 @@ namespace SpreadingDevastation
                 chunkProcessCursor = lastBudgetedSlot >= 0
                     ? (chunkProcessCursor + lastBudgetedSlot + 1) % chunkCount
                     : 0;
+
+                chunkSnapshot.Clear();
             }
             catch (Exception ex)
             {
@@ -4412,6 +4315,7 @@ namespace SpreadingDevastation
                     .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
                     .Select(s => s.Trim().ToLowerInvariant())
                     .ToArray();
+                insanityVerdictByCode.Clear();
             }
             if (insanityExcludePatterns == null)
             {
@@ -4419,10 +4323,21 @@ namespace SpreadingDevastation
                     .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
                     .Select(s => s.Trim().ToLowerInvariant())
                     .ToArray();
+                insanityVerdictByCode.Clear();
             }
 
-            string entityCode = entity.Code.Path.ToLowerInvariant();
+            // Verdict cached per entity code (patterns only change when they are re-parsed,
+            // which clears the cache)
+            string rawCode = entity.Code.Path;
+            if (insanityVerdictByCode.TryGetValue(rawCode, out bool cached)) return cached;
 
+            bool verdict = ComputeCanEntityGoInsane(rawCode.ToLowerInvariant());
+            insanityVerdictByCode[rawCode] = verdict;
+            return verdict;
+        }
+
+        private bool ComputeCanEntityGoInsane(string entityCode)
+        {
             // Check exclusions first (these are typically already-hostile mobs)
             foreach (var pattern in insanityExcludePatterns)
             {
@@ -4614,20 +4529,29 @@ namespace SpreadingDevastation
                     .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
                     .Select(s => s.Trim().ToLowerInvariant())
                     .ToArray();
+                traderVerdictByCode.Clear();
             }
 
-            string entityCode = entity.Code.Path.ToLowerInvariant();
+            // Verdict cached per entity code: this runs over every loaded entity every few
+            // seconds and used to lower-case each code (an allocation) every time
+            string rawCode = entity.Code.Path;
+            if (traderVerdictByCode.TryGetValue(rawCode, out bool cached)) return cached;
+
+            string entityCode = rawCode.ToLowerInvariant();
+            bool isTrader = false;
 
             foreach (var pattern in traderEntityPatterns)
             {
                 if (string.IsNullOrEmpty(pattern)) continue;
                 if (entityCode.StartsWith(pattern) || entityCode.Contains(pattern))
                 {
-                    return true;
+                    isTrader = true;
+                    break;
                 }
             }
 
-            return false;
+            traderVerdictByCode[rawCode] = isTrader;
+            return isTrader;
         }
 
         #endregion
@@ -5376,7 +5300,7 @@ namespace SpreadingDevastation
                 if (IsBlockProtectedByRiftWard(targetPos)) continue;
 
                 // Get the block at this position
-                Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
+                Block block = GetBlockFast(targetPos);
                 if (block == null || block.Id == 0) continue;
 
                 // Try to convert the block to devastated form. The rain map height used above
@@ -5595,7 +5519,7 @@ namespace SpreadingDevastation
             // Determine which edge to check based on direction
             int edgeX, edgeZ;
             bool checkXEdge = offsetX != 0;
-            bool checkZEdge = offsetZ != 0;
+            var rand = sapi.World.Rand;
 
             // Sample positions along the edge
             int sampleCount = 16;
@@ -5605,12 +5529,12 @@ namespace SpreadingDevastation
                 {
                     // Check east (offsetX=1) or west (offsetX=-1) edge
                     edgeX = offsetX > 0 ? startX + CHUNK_SIZE - 1 : startX;
-                    edgeZ = startZ + sapi.World.Rand.Next(CHUNK_SIZE);
+                    edgeZ = startZ + rand.Next(CHUNK_SIZE);
                 }
                 else
                 {
                     // Check south (offsetZ=1) or north (offsetZ=-1) edge
-                    edgeX = startX + sapi.World.Rand.Next(CHUNK_SIZE);
+                    edgeX = startX + rand.Next(CHUNK_SIZE);
                     edgeZ = offsetZ > 0 ? startZ + CHUNK_SIZE - 1 : startZ;
                 }
 
@@ -5631,10 +5555,9 @@ namespace SpreadingDevastation
                     }
                     if (y < 1) continue;
 
-                    BlockPos pos = new BlockPos(edgeX, y, edgeZ);
-                    Block block = sapi.World.BlockAccessor.GetBlock(pos);
+                    Block block = GetBlockFast(edgeX, y, edgeZ);
 
-                    if (block != null && IsAlreadyDevastated(block))
+                    if (block != null && GetBlockInfo(block).IsDevastated)
                     {
                         return true; // Found a devastated block at this edge
                     }
@@ -6101,17 +6024,10 @@ namespace SpreadingDevastation
                 // Do a thorough scan to find any remaining convertible blocks
                 if (TryFindRemainingConvertibleBlocks(chunk))
                 {
-                    // Found convertible blocks - frontier was rebuilt, continue processing
-                    if (chunk.DevastationFrontier.Count > 0)
-                    {
-                        // Continue with spreading below
-                    }
-                    else
-                    {
-                        // Couldn't rebuild frontier even though convertible blocks exist
-                        // Let stuck chunk detection handle it
-                        return;
-                    }
+                    // Found convertible blocks - frontier was rebuilt, continue processing.
+                    // If it could not be rebuilt even though convertible blocks exist, let
+                    // stuck chunk detection handle it.
+                    if (chunk.DevastationFrontier.Count == 0) return;
                 }
                 else
                 {
@@ -6136,98 +6052,107 @@ namespace SpreadingDevastation
             int attempts = 0;
             int maxAttempts = blocksToProcess * 10; // More attempts since we're being selective
 
-            List<BlockPos> newFrontierBlocks = new List<BlockPos>();
-            List<BlockPos> blocksToRemoveFromFrontier = new List<BlockPos>();
+            var newFrontierBlocks = newFrontierBuffer;
+            var newFrontierLiquid = newFrontierIsLiquid;
+            var removeKeys = frontierRemovalKeys;
+            newFrontierBlocks.Clear();
+            newFrontierLiquid.Clear();
+            removeKeys.Clear();
 
-            while (successCount < blocksToProcess && attempts < maxAttempts && chunk.DevastationFrontier.Count > 0)
+            var frontier = chunk.DevastationFrontier;
+            // Use diagonal spreading if enabled for better coverage of isolated blocks like leaves
+            var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
+            bool depthLimited = config.RequireSourceAirContact && config.ChunkMaxDepthBelowSurface >= 0;
+            int maxDepthBelowSurface = config.ChunkMaxDepthBelowSurface;
+            int minYLevel = config.MinYLevel;
+            var rand = sapi.World.Rand;
+
+            while (successCount < blocksToProcess && attempts < maxAttempts && frontier.Count > 0)
             {
                 attempts++;
 
                 // Pick a random frontier block to spread from
-                int frontierIndex = sapi.World.Rand.Next(chunk.DevastationFrontier.Count);
-                BlockPos frontierPos = chunk.DevastationFrontier[frontierIndex];
+                int frontierIndex = rand.Next(frontier.Count);
+                BlockPos frontierPos = frontier[frontierIndex];
+                int fx = frontierPos.X, fy = frontierPos.Y, fz = frontierPos.Z;
 
                 // Try each direction from this frontier block (cardinal or all neighbors based on config)
                 bool foundCandidate = false;
-                // Use diagonal spreading if enabled for better coverage of isolated blocks like leaves
-                var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
                 // Shuffle directions to avoid bias (in-place, no allocation)
-                int[] shuffledIndices = GetShuffledIndices(offsets.Length, sapi.World.Rand);
+                int[] shuffledIndices = GetShuffledIndices(offsets.Length, rand);
 
                 for (int idx = 0; idx < shuffledIndices.Length; idx++)
                 {
                     var offset = offsets[shuffledIndices[idx]];
-                    BlockPos targetPos = new BlockPos(
-                        frontierPos.X + offset.X,
-                        frontierPos.Y + offset.Y,
-                        frontierPos.Z + offset.Z
-                    );
+                    int tx = fx + offset.X;
+                    int ty = fy + offset.Y;
+                    int tz = fz + offset.Z;
 
                     // Check if target is within chunk bounds (X and Z only - Y can go anywhere)
-                    if (targetPos.X < startX || targetPos.X >= endX ||
-                        targetPos.Z < startZ || targetPos.Z >= endZ)
+                    if (tx < startX || tx >= endX || tz < startZ || tz >= endZ)
                     {
                         continue; // Outside chunk bounds
                     }
 
                     // Check Y bounds
-                    if (targetPos.Y < 1) continue;
+                    if (ty < 1) continue;
 
                     // Check minY level constraint
-                    if (targetPos.Y < config.MinYLevel) continue;
+                    if (ty < minYLevel) continue;
 
                     // Check depth below surface constraint (when aircontact is enabled)
-                    if (config.RequireSourceAirContact && config.ChunkMaxDepthBelowSurface >= 0)
+                    if (depthLimited)
                     {
-                        int surfaceY = GetCachedTerrainHeight(targetPos.X, targetPos.Z);
-                        if (surfaceY > 0 && targetPos.Y < surfaceY - config.ChunkMaxDepthBelowSurface)
+                        int surfaceY = GetCachedTerrainHeight(tx, tz);
+                        if (surfaceY > 0 && ty < surfaceY - maxDepthBelowSurface)
                         {
                             continue; // Too deep below surface
                         }
                     }
 
                     // Get the block at this position
-                    Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
+                    Block block = GetBlockFast(tx, ty, tz);
 
                     if (block == null || block.Id == 0) continue; // Skip air blocks
 
                     // Check if already devastated
-                    if (IsAlreadyDevastated(block))
+                    var info = GetBlockInfo(block);
+                    if (info.IsDevastated)
                     {
                         continue; // Already devastated
                     }
 
                     // Check if protected by rift ward
-                    if (IsBlockProtectedByRiftWard(targetPos))
+                    if (IsBlockProtectedByRiftWard(tx, ty, tz))
                     {
                         continue; // Protected by rift ward
                     }
 
-                    string devastatedBlock, regeneratesTo;
-                    if (TryGetDevastatedForm(block, targetPos, out devastatedBlock, out regeneratesTo))
+                    if (TryResolveDevastation(block, tx, ty, tz, out Block newBlock, out string devastatedBlock, out _))
                     {
                         // Dither the water edge: skip a share of surface-water candidates
                         // this pass so the rust advances as a ragged, speckled film instead
                         // of a solid straight-edged sweep. Skipped cells convert on later
                         // passes when the frontier reaches them again.
-                        if (block.IsLiquid() && sapi.World.Rand.NextDouble() < 0.45)
+                        if (info.IsLiquid && rand.NextDouble() < 0.45)
                         {
                             continue;
                         }
 
-                        Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedBlock, "game"));
                         if (newBlock != null)
                         {
-                            sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
+                            BlockPos targetPos = new BlockPos(tx, ty, tz);
+                            PlaceBlockFast(newBlock, targetPos);
 
                             // Play conversion sound for the original block type
                             PlayBlockConversionSound(block, targetPos);
 
                             // Spawn smoke particles for devastation effect
-                            SpawnDevastationParticles(targetPos, block.IsLiquid());
+                            SpawnDevastationParticles(targetPos, info.IsLiquid);
 
                             // Add this newly devastated block to the frontier
                             newFrontierBlocks.Add(targetPos.Copy());
+                            newFrontierLiquid.Add(GetBlockInfo(newBlock).IsLiquid);
 
                             successCount++;
                             chunk.BlocksDevastated++;
@@ -6249,39 +6174,36 @@ namespace SpreadingDevastation
                 {
                     bool hasValidNeighbors = false;
                     // Use the same offset array as spreading to be consistent
-                    foreach (var offset in offsets)
+                    for (int oi = 0; oi < offsets.Length; oi++)
                     {
-                        BlockPos neighborPos = new BlockPos(
-                            frontierPos.X + offset.X,
-                            frontierPos.Y + offset.Y,
-                            frontierPos.Z + offset.Z
-                        );
+                        var offset = offsets[oi];
+                        int nx = fx + offset.X;
+                        int ny = fy + offset.Y;
+                        int nz = fz + offset.Z;
 
                         // Check if within chunk bounds
-                        if (neighborPos.X < startX || neighborPos.X >= endX ||
-                            neighborPos.Z < startZ || neighborPos.Z >= endZ ||
-                            neighborPos.Y < 1)
+                        if (nx < startX || nx >= endX || nz < startZ || nz >= endZ || ny < 1)
                         {
                             continue;
                         }
 
                         // Check minY level constraint
-                        if (neighborPos.Y < config.MinYLevel) continue;
+                        if (ny < minYLevel) continue;
 
                         // Check depth below surface constraint (when aircontact is enabled)
-                        if (config.RequireSourceAirContact && config.ChunkMaxDepthBelowSurface >= 0)
+                        if (depthLimited)
                         {
-                            int surfaceY = GetCachedTerrainHeight(neighborPos.X, neighborPos.Z);
-                            if (surfaceY > 0 && neighborPos.Y < surfaceY - config.ChunkMaxDepthBelowSurface)
+                            int surfaceY = GetCachedTerrainHeight(nx, nz);
+                            if (surfaceY > 0 && ny < surfaceY - maxDepthBelowSurface)
                             {
                                 continue; // Too deep below surface
                             }
                         }
 
-                        Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
-                        if (neighborBlock != null && neighborBlock.Id != 0 && !IsAlreadyDevastated(neighborBlock))
+                        Block neighborBlock = GetBlockFast(nx, ny, nz);
+                        if (neighborBlock != null && neighborBlock.Id != 0 && !GetBlockInfo(neighborBlock).IsDevastated)
                         {
-                            if (TryGetDevastatedForm(neighborBlock, neighborPos, out _, out _))
+                            if (IsConvertibleAt(neighborBlock, nx, ny, nz))
                             {
                                 hasValidNeighbors = true;
                                 break;
@@ -6289,21 +6211,18 @@ namespace SpreadingDevastation
                         }
                     }
 
-                    if (!hasValidNeighbors && !FrontierContainsPosition(blocksToRemoveFromFrontier, frontierPos.X, frontierPos.Y, frontierPos.Z))
+                    if (!hasValidNeighbors)
                     {
-                        blocksToRemoveFromFrontier.Add(frontierPos);
+                        removeKeys.Add(PosKey(fx, fy, fz));
                     }
                 }
             }
 
-            // Update frontier: add new blocks, remove exhausted ones
+            // Update frontier: add new blocks (skipping any it already holds), start bleeds
             for (int i = 0; i < newFrontierBlocks.Count; i++)
             {
                 var newBlock = newFrontierBlocks[i];
-                if (!FrontierContainsPosition(chunk.DevastationFrontier, newBlock.X, newBlock.Y, newBlock.Z))
-                {
-                    chunk.DevastationFrontier.Add(newBlock);
-                }
+                FrontierAdd(chunk, newBlock);
 
                 // Check if this new block is at a chunk edge - if so, potentially start a bleed
                 if (config.ChunkEdgeBleedDepth > 0)
@@ -6314,32 +6233,22 @@ namespace SpreadingDevastation
                     // water there is no terrain to hide the border, so without extra
                     // tongues the rust stops in a dead-straight line until the next
                     // chunk is claimed.
-                    if (sapi.World.BlockAccessor.GetBlock(newBlock).IsLiquid())
+                    if (newFrontierLiquid[i])
                     {
                         bleedChance = Math.Min(1.0, bleedChance * 3.0);
                     }
 
-                    if (sapi.World.Rand.NextDouble() < bleedChance)
+                    if (rand.NextDouble() < bleedChance)
                     {
                         TryStartEdgeBleed(chunk, newBlock, startX, startZ, endX, endZ);
                     }
                 }
             }
 
-            // Remove exhausted frontier blocks - iterate backwards to safely remove
-            for (int i = 0; i < blocksToRemoveFromFrontier.Count; i++)
-            {
-                var oldBlock = blocksToRemoveFromFrontier[i];
-                for (int j = chunk.DevastationFrontier.Count - 1; j >= 0; j--)
-                {
-                    var p = chunk.DevastationFrontier[j];
-                    if (p.X == oldBlock.X && p.Y == oldBlock.Y && p.Z == oldBlock.Z)
-                    {
-                        chunk.DevastationFrontier.RemoveAt(j);
-                        break; // Only remove first match
-                    }
-                }
-            }
+            // Remove exhausted frontier blocks (first match per position, as before)
+            FrontierRemoveFirstMatches(chunk, removeKeys);
+            newFrontierBlocks.Clear();
+            newFrontierLiquid.Clear();
 
             // Process bleed frontier - spread limited devastation into adjacent non-devastated chunks
             if (chunk.BleedFrontier != null && chunk.BleedFrontier.Count > 0)
@@ -6358,21 +6267,22 @@ namespace SpreadingDevastation
 
             // Prune frontier if it gets too large using random sampling
             // This ensures uniform spreading across the chunk rather than edge-biased spreading
-            if (chunk.DevastationFrontier.Count > 500)
+            frontier = chunk.DevastationFrontier;
+            if (frontier.Count > 500)
             {
                 // Use Fisher-Yates shuffle on the frontier and keep the first 300
                 // This gives every frontier block an equal chance of being kept,
                 // resulting in natural, uniform spreading across the chunk interior
-                var frontier = chunk.DevastationFrontier;
                 int n = frontier.Count;
                 for (int i = n - 1; i > 0; i--)
                 {
-                    int j = sapi.World.Rand.Next(i + 1);
+                    int j = rand.Next(i + 1);
                     var temp = frontier[i];
                     frontier[i] = frontier[j];
                     frontier[j] = temp;
                 }
-                // Keep first 300 after shuffling
+                // Keep first 300 after shuffling (the hash index notices the length change
+                // and rebuilds itself on next use)
                 if (frontier.Count > 300)
                 {
                     frontier.RemoveRange(300, frontier.Count - 300);
@@ -6384,7 +6294,7 @@ namespace SpreadingDevastation
             chunk.DevastationLevel = Math.Min(1.0, chunk.BlocksDevastated / 5000.0);
 
             // Mark as fully devastated if frontier is empty AND we've devastated enough blocks
-            if (chunk.DevastationFrontier.Count == 0 && chunk.BlocksDevastated >= 1000)
+            if (frontier.Count == 0 && chunk.BlocksDevastated >= 1000)
             {
                 chunk.IsFullyDevastated = true;
                 chunk.DevastationLevel = 1.0;
@@ -6400,12 +6310,14 @@ namespace SpreadingDevastation
             int blocksFound = 0;
             int maxBlocksToFind = 20; // Limit per pass to avoid lag
             int sampleAttempts = 50; // Random sampling attempts
+            var rand = sapi.World.Rand;
+            var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
 
             for (int attempt = 0; attempt < sampleAttempts && blocksFound < maxBlocksToFind; attempt++)
             {
                 // Pick a random position in the chunk
-                int x = startX + sapi.World.Rand.Next(CHUNK_SIZE);
-                int z = startZ + sapi.World.Rand.Next(CHUNK_SIZE);
+                int x = startX + rand.Next(CHUNK_SIZE);
+                int z = startZ + rand.Next(CHUNK_SIZE);
                 int surfaceY = GetCachedTerrainHeight(x, z);
                 if (surfaceY <= 0) continue;
 
@@ -6427,24 +6339,24 @@ namespace SpreadingDevastation
                     }
                     if (y < minY || y < 1) continue;
 
-                    BlockPos pos = new BlockPos(x, y, z);
-                    Block block = sapi.World.BlockAccessor.GetBlock(pos);
+                    Block block = GetBlockFast(x, y, z);
 
                     // Skip if null, air, or already devastated
-                    if (block == null || block.Id == 0 || IsAlreadyDevastated(block)) continue;
+                    if (block == null || block.Id == 0) continue;
+                    var info = GetBlockInfo(block);
+                    if (info.IsDevastated) continue;
 
                     // Check if this block can be devastated
-                    if (!TryGetDevastatedForm(block, pos, out string devastatedForm, out string regeneratesTo)) continue;
+                    if (!IsConvertibleAt(block, x, y, z)) continue;
 
                     // Check if any neighbor is devastated (this block should have been caught)
                     // Use diagonal checking if enabled to catch isolated blocks like leaves
                     bool hasDevastatedNeighbor = false;
-                    var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
-                    foreach (var offset in offsets)
+                    for (int oi = 0; oi < offsets.Length; oi++)
                     {
-                        BlockPos neighborPos = new BlockPos(pos.X + offset.X, pos.Y + offset.Y, pos.Z + offset.Z);
-                        Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
-                        if (neighborBlock != null && IsAlreadyDevastated(neighborBlock))
+                        var offset = offsets[oi];
+                        Block neighborBlock = GetBlockFast(x + offset.X, y + offset.Y, z + offset.Z);
+                        if (neighborBlock != null && GetBlockInfo(neighborBlock).IsDevastated)
                         {
                             hasDevastatedNeighbor = true;
                             break;
@@ -6454,25 +6366,22 @@ namespace SpreadingDevastation
                     if (hasDevastatedNeighbor)
                     {
                         // This block was missed! Devastate it and add to frontier
-                        Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedForm, "game"));
-                        if (newBlock != null)
+                        if (TryResolveDevastation(block, x, y, z, out Block newBlock, out _, out _) && newBlock != null)
                         {
-                            sapi.World.BlockAccessor.SetBlock(newBlock.Id, pos);
+                            BlockPos pos = new BlockPos(x, y, z);
+                            PlaceBlockFast(newBlock, pos);
 
                             // Play conversion sound for the original block type
                             PlayBlockConversionSound(block, pos);
 
                             // Spawn smoke particles for devastation effect
-                            SpawnDevastationParticles(pos, block.IsLiquid());
+                            SpawnDevastationParticles(pos, info.IsLiquid);
 
                             chunk.BlocksDevastated++;
                             blocksFound++;
 
                             // Add to frontier
-                            if (!FrontierContainsPosition(chunk.DevastationFrontier, pos.X, pos.Y, pos.Z))
-                            {
-                                chunk.DevastationFrontier.Add(pos.Copy());
-                            }
+                            FrontierAdd(chunk, pos.Copy());
                         }
                     }
                 }
@@ -6494,25 +6403,22 @@ namespace SpreadingDevastation
             for (int i = 0; i < HorizontalOffsets.Length; i++)
             {
                 var offset = HorizontalOffsets[i];
-                BlockPos adjacentPos = new BlockPos(
-                    edgeBlock.X + offset.X,
-                    edgeBlock.Y,
-                    edgeBlock.Z + offset.Z
-                );
+                int ax = edgeBlock.X + offset.X;
+                int ay = edgeBlock.Y;
+                int az = edgeBlock.Z + offset.Z;
 
                 // Check if the adjacent position is outside this chunk
-                if (adjacentPos.X >= startX && adjacentPos.X < endX &&
-                    adjacentPos.Z >= startZ && adjacentPos.Z < endZ)
+                if (ax >= startX && ax < endX && az >= startZ && az < endZ)
                 {
                     continue; // Still inside chunk, not an edge
                 }
 
                 // Check if the adjacent chunk is NOT devastated
-                int adjacentChunkX = adjacentPos.X / CHUNK_SIZE;
-                int adjacentChunkZ = adjacentPos.Z / CHUNK_SIZE;
+                int adjacentChunkX = ax / CHUNK_SIZE;
+                int adjacentChunkZ = az / CHUNK_SIZE;
                 // Handle negative coordinates
-                if (adjacentPos.X < 0) adjacentChunkX = (adjacentPos.X + 1) / CHUNK_SIZE - 1;
-                if (adjacentPos.Z < 0) adjacentChunkZ = (adjacentPos.Z + 1) / CHUNK_SIZE - 1;
+                if (ax < 0) adjacentChunkX = (ax + 1) / CHUNK_SIZE - 1;
+                if (az < 0) adjacentChunkZ = (az + 1) / CHUNK_SIZE - 1;
 
                 long adjacentChunkKey = DevastatedChunk.MakeChunkKey(adjacentChunkX, adjacentChunkZ);
 
@@ -6522,47 +6428,46 @@ namespace SpreadingDevastation
                 }
 
                 // Check if the adjacent block can be devastated
-                Block adjacentBlock = sapi.World.BlockAccessor.GetBlock(adjacentPos);
-                if (adjacentBlock == null || adjacentBlock.Id == 0 || IsAlreadyDevastated(adjacentBlock))
-                {
-                    continue;
-                }
+                Block adjacentBlock = GetBlockFast(ax, ay, az);
+                if (adjacentBlock == null || adjacentBlock.Id == 0) continue;
+                var info = GetBlockInfo(adjacentBlock);
+                if (info.IsDevastated) continue;
 
                 // Check if protected by rift ward
-                if (IsBlockProtectedByRiftWard(adjacentPos))
+                if (IsBlockProtectedByRiftWard(ax, ay, az))
                 {
                     continue; // Protected by rift ward
                 }
 
-                if (!TryGetDevastatedForm(adjacentBlock, adjacentPos, out string devastatedForm, out string regeneratesTo))
+                if (!TryResolveDevastation(adjacentBlock, ax, ay, az, out Block newBlock, out _, out _))
                 {
                     continue;
                 }
 
                 // Check if we already have this position in the bleed frontier
-                if (BleedFrontierContainsPosition(chunk.BleedFrontier, adjacentPos.X, adjacentPos.Y, adjacentPos.Z))
+                if (BleedFrontierContainsPosition(chunk.BleedFrontier, ax, ay, az))
                 {
                     continue;
                 }
 
                 // Devastate the adjacent block and add it to bleed frontier
-                Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedForm, "game"));
                 if (newBlock != null)
                 {
-                    sapi.World.BlockAccessor.SetBlock(newBlock.Id, adjacentPos);
+                    BlockPos adjacentPos = new BlockPos(ax, ay, az);
+                    PlaceBlockFast(newBlock, adjacentPos);
                     blockModificationsSinceLastSave++;
 
                     // Play conversion sound for the original block type
                     PlayBlockConversionSound(adjacentBlock, adjacentPos);
 
                     // Spawn smoke particles for devastation effect
-                    SpawnDevastationParticles(adjacentPos, adjacentBlock.IsLiquid());
+                    SpawnDevastationParticles(adjacentPos, info.IsLiquid);
 
                     // Water bleeds get randomized extra depth so the rust reaches across
                     // chunk borders on lakes as tongues of varying length instead of a
                     // uniform strip.
                     int spreadBudget = config.ChunkEdgeBleedDepth - 1; // -1 because we just placed one
-                    if (adjacentBlock.IsLiquid())
+                    if (info.IsLiquid)
                     {
                         spreadBudget += sapi.World.Rand.Next(0, config.ChunkEdgeBleedDepth * 2 + 1);
                     }
@@ -6588,22 +6493,27 @@ namespace SpreadingDevastation
             // Process a limited number of bleed blocks per tick (includes storm boost)
             int maxToProcess = Math.Max(1, (int)(3 * GetEffectiveSpeedMultiplier()));
             int processed = 0;
+            var rand = sapi.World.Rand;
 
             List<BleedBlock> newBleedBlocks = null; // Lazy init
             List<BleedBlock> bleedBlocksToRemove = null; // Lazy init
 
-            // Process bleed blocks in random order using shuffled indices (no allocation)
+            // Process bleed blocks in random order using shuffled indices (reused buffer)
             int bleedCount = chunk.BleedFrontier.Count;
-            int[] bleedIndices = new int[bleedCount];
+            if (bleedIndexBuffer.Length < bleedCount) bleedIndexBuffer = new int[Math.Max(bleedCount, bleedIndexBuffer.Length * 2)];
+            int[] bleedIndices = bleedIndexBuffer;
             for (int i = 0; i < bleedCount; i++) bleedIndices[i] = i;
             // Fisher-Yates shuffle
             for (int i = bleedCount - 1; i > 0; i--)
             {
-                int j = sapi.World.Rand.Next(i + 1);
+                int j = rand.Next(i + 1);
                 int temp = bleedIndices[j];
                 bleedIndices[j] = bleedIndices[i];
                 bleedIndices[i] = temp;
             }
+
+            var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
+            bool depthLimited = config.RequireSourceAirContact && config.ChunkMaxDepthBelowSurface >= 0;
 
             for (int bi = 0; bi < bleedCount && processed < maxToProcess; bi++)
             {
@@ -6618,28 +6528,25 @@ namespace SpreadingDevastation
                 }
 
                 // Try to spread to an adjacent block (using diagonal offsets if enabled)
-                var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
-                int[] shuffledOffsetIndices = GetShuffledIndices(offsets.Length, sapi.World.Rand);
+                int[] shuffledOffsetIndices = GetShuffledIndices(offsets.Length, rand);
                 bool foundTarget = false;
 
                 for (int oi = 0; oi < shuffledOffsetIndices.Length; oi++)
                 {
                     var offset = offsets[shuffledOffsetIndices[oi]];
-                    BlockPos targetPos = new BlockPos(
-                        bleedBlock.Pos.X + offset.X,
-                        bleedBlock.Pos.Y + offset.Y,
-                        bleedBlock.Pos.Z + offset.Z
-                    );
+                    int tx = bleedBlock.Pos.X + offset.X;
+                    int ty = bleedBlock.Pos.Y + offset.Y;
+                    int tz = bleedBlock.Pos.Z + offset.Z;
 
                     // Check Y bounds
-                    if (targetPos.Y < 1) continue;
-                    if (targetPos.Y < config.MinYLevel) continue;
+                    if (ty < 1) continue;
+                    if (ty < config.MinYLevel) continue;
 
                     // Check depth constraint
-                    if (config.RequireSourceAirContact && config.ChunkMaxDepthBelowSurface >= 0)
+                    if (depthLimited)
                     {
-                        int surfaceY = GetCachedTerrainHeight(targetPos.X, targetPos.Z);
-                        if (surfaceY > 0 && targetPos.Y < surfaceY - config.ChunkMaxDepthBelowSurface)
+                        int surfaceY = GetCachedTerrainHeight(tx, tz);
+                        if (surfaceY > 0 && ty < surfaceY - config.ChunkMaxDepthBelowSurface)
                         {
                             continue;
                         }
@@ -6648,19 +6555,18 @@ namespace SpreadingDevastation
                     // Bleed can spread anywhere - into non-devastated chunks OR back into the source chunk
                     // This creates organic edges on both sides of chunk boundaries
 
-                    Block targetBlock = sapi.World.BlockAccessor.GetBlock(targetPos);
-                    if (targetBlock == null || targetBlock.Id == 0 || IsAlreadyDevastated(targetBlock))
-                    {
-                        continue;
-                    }
+                    Block targetBlock = GetBlockFast(tx, ty, tz);
+                    if (targetBlock == null || targetBlock.Id == 0) continue;
+                    var info = GetBlockInfo(targetBlock);
+                    if (info.IsDevastated) continue;
 
                     // Check if protected by rift ward
-                    if (IsBlockProtectedByRiftWard(targetPos))
+                    if (IsBlockProtectedByRiftWard(tx, ty, tz))
                     {
                         continue; // Protected by rift ward
                     }
 
-                    if (!TryGetDevastatedForm(targetBlock, targetPos, out string devastatedForm, out string regeneratesTo))
+                    if (!TryResolveDevastation(targetBlock, tx, ty, tz, out Block newBlock, out _, out _))
                     {
                         continue;
                     }
@@ -6668,24 +6574,24 @@ namespace SpreadingDevastation
                     // Same water-edge dither as the main spread, so bleed tongues stay ragged.
                     // Counts as found so the bleed block survives and retries next tick
                     // instead of being pruned as a dead end.
-                    if (targetBlock.IsLiquid() && sapi.World.Rand.NextDouble() < 0.45)
+                    if (info.IsLiquid && rand.NextDouble() < 0.45)
                     {
                         foundTarget = true;
                         break;
                     }
 
                     // Devastate the block
-                    Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedForm, "game"));
                     if (newBlock != null)
                     {
-                        sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
+                        BlockPos targetPos = new BlockPos(tx, ty, tz);
+                        PlaceBlockFast(newBlock, targetPos);
                         blockModificationsSinceLastSave++;
 
                         // Play conversion sound for the original block type
                         PlayBlockConversionSound(targetBlock, targetPos);
 
                         // Spawn smoke particles for devastation effect
-                        SpawnDevastationParticles(targetPos, targetBlock.IsLiquid());
+                        SpawnDevastationParticles(targetPos, info.IsLiquid);
 
                         // Add new bleed block with decremented spread budget
                         if (newBleedBlocks == null) newBleedBlocks = new List<BleedBlock>();
@@ -6750,13 +6656,15 @@ namespace SpreadingDevastation
 
             int startX = chunk.ChunkX * CHUNK_SIZE;
             int startZ = chunk.ChunkZ * CHUNK_SIZE;
+            var rand = sapi.World.Rand;
+            var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
 
             // Search for existing devastated blocks that could be frontier (have non-devastated neighbors)
             // Sample the chunk to find devastated blocks
             for (int attempt = 0; attempt < 100; attempt++)
             {
-                int x = startX + sapi.World.Rand.Next(CHUNK_SIZE);
-                int z = startZ + sapi.World.Rand.Next(CHUNK_SIZE);
+                int x = startX + rand.Next(CHUNK_SIZE);
+                int z = startZ + rand.Next(CHUNK_SIZE);
                 int surfaceY = GetCachedTerrainHeight(x, z);
                 if (surfaceY <= 0) continue;
 
@@ -6773,36 +6681,32 @@ namespace SpreadingDevastation
                     }
                     if (y < 1) continue;
 
-                    BlockPos pos = new BlockPos(x, y, z);
-                    Block block = sapi.World.BlockAccessor.GetBlock(pos);
+                    Block block = GetBlockFast(x, y, z);
 
-                    if (block != null && IsAlreadyDevastated(block))
+                    if (block != null && GetBlockInfo(block).IsDevastated)
                     {
                         // Check if this block has any non-devastated neighbors (making it a frontier block)
                         // Use diagonal checking if enabled to catch isolated blocks like leaves
-                        var offsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
-                        foreach (var offset in offsets)
+                        for (int oi = 0; oi < offsets.Length; oi++)
                         {
-                            BlockPos neighborPos = new BlockPos(pos.X + offset.X, pos.Y + offset.Y, pos.Z + offset.Z);
+                            var offset = offsets[oi];
+                            int nx = x + offset.X, ny = y + offset.Y, nz = z + offset.Z;
 
                             // Only count neighbors the chunk-bounded spread can actually reach.
                             // A frontier whose only convertible neighbor is across the border
                             // can never convert anything, and such fabricated frontiers kept
                             // the stuck-repair loop churning full rescans forever.
-                            if (neighborPos.X < startX || neighborPos.X >= startX + CHUNK_SIZE ||
-                                neighborPos.Z < startZ || neighborPos.Z >= startZ + CHUNK_SIZE)
+                            if (nx < startX || nx >= startX + CHUNK_SIZE ||
+                                nz < startZ || nz >= startZ + CHUNK_SIZE)
                                 continue;
 
-                            Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
-                            if (neighborBlock != null && neighborBlock.Id != 0 && !IsAlreadyDevastated(neighborBlock))
+                            Block neighborBlock = GetBlockFast(nx, ny, nz);
+                            if (neighborBlock != null && neighborBlock.Id != 0 && !GetBlockInfo(neighborBlock).IsDevastated)
                             {
-                                if (TryGetDevastatedForm(neighborBlock, neighborPos, out _, out _))
+                                if (IsConvertibleAt(neighborBlock, nx, ny, nz))
                                 {
                                     // This is a valid frontier block
-                                    if (!FrontierContainsPosition(chunk.DevastationFrontier, pos.X, pos.Y, pos.Z))
-                                    {
-                                        chunk.DevastationFrontier.Add(pos.Copy());
-                                    }
+                                    FrontierAdd(chunk, new BlockPos(x, y, z));
                                     break;
                                 }
                             }
@@ -6826,49 +6730,48 @@ namespace SpreadingDevastation
                     BlockPos startPos = new BlockPos(x, surfaceY, z);
 
                     // Actually devastate the starting block so spreading can work
-                    Block startBlock = sapi.World.BlockAccessor.GetBlock(startPos);
-                    if (startBlock != null && startBlock.Id != 0 && !IsAlreadyDevastated(startBlock))
+                    Block startBlock = GetBlockFast(x, surfaceY, z);
+                    if (startBlock != null && startBlock.Id != 0 && !GetBlockInfo(startBlock).IsDevastated)
                     {
-                        if (TryGetDevastatedForm(startBlock, startPos, out string devastatedBlock, out string regeneratesTo))
+                        if (TryResolveDevastation(startBlock, x, surfaceY, z, out Block newBlock, out _, out _))
                         {
-                            Block newBlock = sapi.World.GetBlock(AssetLocation.Create(devastatedBlock, "game"));
                             if (newBlock != null)
                             {
-                                sapi.World.BlockAccessor.SetBlock(newBlock.Id, startPos);
+                                PlaceBlockFast(newBlock, startPos);
 
                                 // Play conversion sound for the original block type
                                 PlayBlockConversionSound(startBlock, startPos);
 
                                 // Spawn smoke particles for devastation effect
-                                SpawnDevastationParticles(startPos, startBlock.IsLiquid());
+                                SpawnDevastationParticles(startPos, GetBlockInfo(startBlock).IsLiquid);
 
                                 chunk.BlocksDevastated++;
-                                chunk.DevastationFrontier.Add(startPos);
+                                FrontierAdd(chunk, startPos);
                             }
                         }
                         else
                         {
                             // Block can't be devastated, try to find a nearby convertible block
                             // Use diagonal offsets if enabled for better coverage
-                            var fallbackOffsets = config.DiagonalSpreadingEnabled ? AllNeighborOffsets : CardinalOffsets;
-                            foreach (var offset in fallbackOffsets)
+                            for (int oi = 0; oi < offsets.Length; oi++)
                             {
-                                BlockPos nearbyPos = new BlockPos(startPos.X + offset.X, startPos.Y + offset.Y, startPos.Z + offset.Z);
-                                Block nearbyBlock = sapi.World.BlockAccessor.GetBlock(nearbyPos);
-                                if (nearbyBlock != null && nearbyBlock.Id != 0 && !IsAlreadyDevastated(nearbyBlock))
+                                var offset = offsets[oi];
+                                int nx = x + offset.X, ny = surfaceY + offset.Y, nz = z + offset.Z;
+                                Block nearbyBlock = GetBlockFast(nx, ny, nz);
+                                if (nearbyBlock != null && nearbyBlock.Id != 0 && !GetBlockInfo(nearbyBlock).IsDevastated)
                                 {
-                                    if (TryGetDevastatedForm(nearbyBlock, nearbyPos, out string devForm, out string regenTo))
+                                    if (TryResolveDevastation(nearbyBlock, nx, ny, nz, out Block devBlock, out _, out _))
                                     {
-                                        Block devBlock = sapi.World.GetBlock(AssetLocation.Create(devForm, "game"));
                                         if (devBlock != null)
                                         {
-                                            sapi.World.BlockAccessor.SetBlock(devBlock.Id, nearbyPos);
+                                            BlockPos nearbyPos = new BlockPos(nx, ny, nz);
+                                            PlaceBlockFast(devBlock, nearbyPos);
 
                                             // Play conversion sound for the original block type
                                             PlayBlockConversionSound(nearbyBlock, nearbyPos);
 
                                             chunk.BlocksDevastated++;
-                                            chunk.DevastationFrontier.Add(nearbyPos);
+                                            FrontierAdd(chunk, nearbyPos);
                                             break;
                                         }
                                     }
@@ -6876,10 +6779,10 @@ namespace SpreadingDevastation
                             }
                         }
                     }
-                    else if (startBlock != null && IsAlreadyDevastated(startBlock))
+                    else if (startBlock != null && GetBlockInfo(startBlock).IsDevastated)
                     {
                         // Block is already devastated, just add to frontier
-                        chunk.DevastationFrontier.Add(startPos);
+                        FrontierAdd(chunk, startPos);
                     }
                 }
             }
@@ -6907,6 +6810,14 @@ namespace SpreadingDevastation
                 return true; // Assume there could be convertible blocks - don't mark as done
             }
 
+            // Palette shortcut: no convertible block id anywhere in this column means the scan
+            // below would find nothing. Same answer, without reading 13k blocks.
+            if (!ColumnMayContainConvertible(chunk.ChunkX, chunk.ChunkZ))
+            {
+                DebugLog($"SpreadingDevastation: Palette check of chunk ({chunk.ChunkX}, {chunk.ChunkZ}) found no convertible blocks - truly done");
+                return false;
+            }
+
             int startX = chunk.ChunkX * CHUNK_SIZE;
             int startZ = chunk.ChunkZ * CHUNK_SIZE;
             int endX = startX + CHUNK_SIZE;
@@ -6918,7 +6829,6 @@ namespace SpreadingDevastation
             bool foundConvertible = false;
             int convertibleCount = 0;
             int waterSeeded = 0;
-            HashSet<long> addedFrontierPositions = new HashSet<long>();
 
             // Aggressive scan - check every 2nd block, wide Y range, NO constraints
             // This matches what /dv chunk analyze does but more thoroughly
@@ -6945,13 +6855,13 @@ namespace SpreadingDevastation
                             if (waterY <= maxY) break;
                             scanY = waterY;
                         }
-                        BlockPos pos = new BlockPos(x, scanY, z);
-                        Block block = sapi.World.BlockAccessor.GetBlock(pos);
+                        Block block = GetBlockFast(x, scanY, z);
 
                         if (block == null || block.Id == 0) continue;
 
                         // Check if this is a convertible (non-devastated) block
-                        if (!IsAlreadyDevastated(block) && TryGetDevastatedForm(block, pos, out string devForm, out _))
+                        var info = GetBlockInfo(block);
+                        if (!info.IsDevastated && IsConvertibleAt(block, x, scanY, z))
                         {
                             foundConvertible = true;
                             convertibleCount++;
@@ -6959,26 +6869,24 @@ namespace SpreadingDevastation
                             bool hasDevastatedNeighbor = false;
 
                             // Find adjacent devastated blocks to add to frontier
-                            foreach (var offset in offsets)
+                            for (int oi = 0; oi < offsets.Length; oi++)
                             {
-                                BlockPos neighborPos = new BlockPos(pos.X + offset.X, pos.Y + offset.Y, pos.Z + offset.Z);
+                                var offset = offsets[oi];
+                                int nx = x + offset.X, ny = scanY + offset.Y, nz = z + offset.Z;
 
                                 // Must be within chunk bounds for X/Z
-                                if (neighborPos.X < startX || neighborPos.X >= endX ||
-                                    neighborPos.Z < startZ || neighborPos.Z >= endZ)
+                                if (nx < startX || nx >= endX || nz < startZ || nz >= endZ)
                                     continue;
 
-                                Block neighborBlock = sapi.World.BlockAccessor.GetBlock(neighborPos);
-                                if (neighborBlock != null && IsAlreadyDevastated(neighborBlock))
+                                Block neighborBlock = GetBlockFast(nx, ny, nz);
+                                if (neighborBlock != null && GetBlockInfo(neighborBlock).IsDevastated)
                                 {
                                     hasDevastatedNeighbor = true;
 
                                     // This devastated block is adjacent to a convertible block - add to frontier
-                                    long posKey = ((long)neighborPos.X << 40) | ((long)neighborPos.Y << 20) | (long)(neighborPos.Z & 0xFFFFF);
-                                    if (!addedFrontierPositions.Contains(posKey))
+                                    if (!FrontierContains(chunk, nx, ny, nz))
                                     {
-                                        addedFrontierPositions.Add(posKey);
-                                        chunk.DevastationFrontier.Add(neighborPos.Copy());
+                                        FrontierAdd(chunk, new BlockPos(nx, ny, nz));
                                     }
                                 }
                             }
@@ -6990,24 +6898,19 @@ namespace SpreadingDevastation
                             // directly instead; the chunk is already devastated ground, so
                             // its water succumbs on its own. Capped per scan so it reads as
                             // a gradual taint, not a flood fill.
-                            if (!hasDevastatedNeighbor && block.IsLiquid() && waterSeeded < 2)
+                            if (!hasDevastatedNeighbor && info.IsLiquid && waterSeeded < 2)
                             {
-                                Block rustBlock = sapi.World.GetBlock(AssetLocation.Create(devForm, "game"));
-                                if (rustBlock != null)
+                                if (TryResolveDevastation(block, x, scanY, z, out Block rustBlock, out _, out _) && rustBlock != null)
                                 {
-                                    sapi.World.BlockAccessor.SetBlock(rustBlock.Id, pos);
+                                    BlockPos pos = new BlockPos(x, scanY, z);
+                                    PlaceBlockFast(rustBlock, pos);
                                     PlayBlockConversionSound(block, pos);
                                     SpawnDevastationParticles(pos, true);
                                     chunk.BlocksDevastated++;
                                     blockModificationsSinceLastSave++;
                                     waterSeeded++;
 
-                                    long seedKey = ((long)pos.X << 40) | ((long)pos.Y << 20) | (long)(pos.Z & 0xFFFFF);
-                                    if (!addedFrontierPositions.Contains(seedKey))
-                                    {
-                                        addedFrontierPositions.Add(seedKey);
-                                        chunk.DevastationFrontier.Add(pos.Copy());
-                                    }
+                                    FrontierAdd(chunk, pos.Copy());
                                 }
                             }
                         }
@@ -7045,6 +6948,7 @@ namespace SpreadingDevastation
         private List<BlockPos> FindChunkEdgeFrontier(DevastatedChunk sourceChunk, int offsetX, int offsetZ)
         {
             List<BlockPos> edgeFrontier = new List<BlockPos>();
+            HashSet<long> seen = new HashSet<long>();
 
             int sourceStartX = sourceChunk.ChunkX * CHUNK_SIZE;
             int sourceStartZ = sourceChunk.ChunkZ * CHUNK_SIZE;
@@ -7090,39 +6994,26 @@ namespace SpreadingDevastation
                     }
                     if (y < 1) continue;
 
-                    BlockPos sourcePos = new BlockPos(sourceEdgeX, y, sourceEdgeZ);
-                    Block sourceBlock = sapi.World.BlockAccessor.GetBlock(sourcePos);
+                    Block sourceBlock = GetBlockFast(sourceEdgeX, y, sourceEdgeZ);
 
                     // Found a devastated block at the edge of source chunk
-                    if (sourceBlock != null && IsAlreadyDevastated(sourceBlock))
+                    if (sourceBlock != null && GetBlockInfo(sourceBlock).IsDevastated)
                     {
                         // Now find the adjacent block in the NEW chunk (one step in the offset direction)
-                        BlockPos newChunkPos = new BlockPos(
-                            sourceEdgeX + offsetX,
-                            y,
-                            sourceEdgeZ + offsetZ
-                        );
+                        int nx = sourceEdgeX + offsetX;
+                        int nz = sourceEdgeZ + offsetZ;
 
-                        Block newChunkBlock = sapi.World.BlockAccessor.GetBlock(newChunkPos);
+                        Block newChunkBlock = GetBlockFast(nx, y, nz);
+                        if (newChunkBlock == null) continue;
+                        var info = GetBlockInfo(newChunkBlock);
 
-                        // Check if this block in the new chunk can be devastated
-                        if (newChunkBlock != null && newChunkBlock.Id != 0 && !IsAlreadyDevastated(newChunkBlock))
+                        // Check if this block in the new chunk can be devastated, or is already
+                        // devastated (can still be a frontier)
+                        bool usable = (newChunkBlock.Id != 0 && !info.IsDevastated && IsConvertibleAt(newChunkBlock, nx, y, nz))
+                                      || info.IsDevastated;
+                        if (usable && seen.Add(PosKey(nx, y, nz)))
                         {
-                            if (TryGetDevastatedForm(newChunkBlock, newChunkPos, out _, out _))
-                            {
-                                if (!FrontierContainsPosition(edgeFrontier, newChunkPos.X, newChunkPos.Y, newChunkPos.Z))
-                                {
-                                    edgeFrontier.Add(newChunkPos.Copy());
-                                }
-                            }
-                        }
-                        // Also check if the block is already devastated (can still be a frontier)
-                        else if (newChunkBlock != null && IsAlreadyDevastated(newChunkBlock))
-                        {
-                            if (!FrontierContainsPosition(edgeFrontier, newChunkPos.X, newChunkPos.Y, newChunkPos.Z))
-                            {
-                                edgeFrontier.Add(newChunkPos.Copy());
-                            }
+                            edgeFrontier.Add(new BlockPos(nx, y, nz));
                         }
                     }
                 }
@@ -7338,6 +7229,8 @@ namespace SpreadingDevastation
         private void ProcessRiftWards(float dt)
         {
             if (sapi == null) return;
+
+            ResetFastReader();
 
             double currentTime = sapi.World.Calendar.TotalHours;
             double checkIntervalHours = config.RiftWardScanIntervalSeconds / 3600.0;
@@ -7992,7 +7885,7 @@ namespace SpreadingDevastation
                     continue;
                 }
 
-                Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
+                Block block = GetBlockFast(targetPos);
                 if (block == null || block.Id == 0)
                 {
                     ward.RadialCleanFailures++;
@@ -8028,7 +7921,7 @@ namespace SpreadingDevastation
                         Block newBlock = sapi.World.GetBlock(new AssetLocation("game", healedBlock));
                         if (newBlock != null)
                         {
-                            sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
+                            PlaceBlockFast(newBlock, targetPos);
                         }
                     }
 
@@ -8073,7 +7966,7 @@ namespace SpreadingDevastation
 
                 if (targetPos.Y < 1) continue;
 
-                Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
+                Block block = GetBlockFast(targetPos);
                 if (block == null || block.Id == 0) continue;
 
                 // Check if this is a devastated block
@@ -8091,7 +7984,7 @@ namespace SpreadingDevastation
                         Block newBlock = sapi.World.GetBlock(new AssetLocation("game", healedBlock));
                         if (newBlock != null)
                         {
-                            sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
+                            PlaceBlockFast(newBlock, targetPos);
                         }
                     }
 
@@ -8193,7 +8086,7 @@ namespace SpreadingDevastation
                 }
 
                 // Get the block at this position
-                Block block = sapi.World.BlockAccessor.GetBlock(targetPos);
+                Block block = GetBlockFast(targetPos);
                 if (block == null || block.Id == 0)
                 {
                     continue;
@@ -8217,7 +8110,7 @@ namespace SpreadingDevastation
                         Block newBlock = sapi.World.GetBlock(new AssetLocation("game", healedBlock));
                         if (newBlock != null)
                         {
-                            sapi.World.BlockAccessor.SetBlock(newBlock.Id, targetPos);
+                            PlaceBlockFast(newBlock, targetPos);
                         }
                     }
 
@@ -8269,18 +8162,34 @@ namespace SpreadingDevastation
         /// </summary>
         private string GetEffectiveCleanMode()
         {
-            // If explicit mode is set, use it
-            if (!string.IsNullOrEmpty(config.RiftWardCleanMode))
+            // Memoized on the config values themselves: this is asked once per devastated chunk
+            // per tick and used to lower-case a string (an allocation) every time.
+            string source = config.RiftWardCleanMode;
+            bool legacy = config.RiftWardRadialCleanEnabled;
+            if (cleanModeCached != null && ReferenceEquals(source, cleanModeSourceRef) && legacy == cleanModeLegacyFlag)
             {
-                string mode = config.RiftWardCleanMode.ToLowerInvariant();
+                return cleanModeCached;
+            }
+
+            string result = null;
+
+            // If explicit mode is set, use it
+            if (!string.IsNullOrEmpty(source))
+            {
+                string mode = source.ToLowerInvariant();
                 if (mode == "raster" || mode == "radial" || mode == "random")
                 {
-                    return mode;
+                    result = mode;
                 }
             }
 
             // Fall back to legacy boolean
-            return config.RiftWardRadialCleanEnabled ? "radial" : "random";
+            if (result == null) result = legacy ? "radial" : "random";
+
+            cleanModeSourceRef = source;
+            cleanModeLegacyFlag = legacy;
+            cleanModeCached = result;
+            return result;
         }
 
         /// <summary>
@@ -8780,29 +8689,37 @@ namespace SpreadingDevastation
         /// </summary>
         private bool IsBlockProtectedByRiftWard(BlockPos pos)
         {
-            if (pos == null || activeRiftWards == null || activeRiftWards.Count == 0) return false;
+            if (pos == null) return false;
+            return IsBlockProtectedByRiftWard(pos.X, pos.Y, pos.Z);
+        }
+
+        private bool IsBlockProtectedByRiftWard(int x, int y, int z)
+        {
+            if (activeRiftWards == null || activeRiftWards.Count == 0) return false;
 
             // Quick chunk-level check first
-            int chunkX = pos.X / CHUNK_SIZE;
-            int chunkZ = pos.Z / CHUNK_SIZE;
+            int chunkX = x / CHUNK_SIZE;
+            int chunkZ = z / CHUNK_SIZE;
             long chunkKey = DevastatedChunk.MakeChunkKey(chunkX, chunkZ);
 
             if (!protectedChunkKeys.Contains(chunkKey)) return false;
 
             // Detailed per-ward check using horizontal (2D) distance
             // Add buffer to prevent flickering at the edge (devastate/heal loop)
-            foreach (var ward in activeRiftWards)
+            int baseRadius = GetRiftWardProtectionRadius();
+            for (int i = 0; i < activeRiftWards.Count; i++)
             {
+                var ward = activeRiftWards[i];
                 if (ward.Pos == null) continue;
 
                 // Use per-ward radius (mini rift wards have smaller radius)
-                int radius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                int radius = ward.GetEffectiveRadius(baseRadius);
                 int radiusPlusBuffer = radius + RIFT_WARD_PROTECTION_BUFFER;
                 int radiusSquared = radiusPlusBuffer * radiusPlusBuffer;
 
                 // Use horizontal distance only (X and Z, ignoring Y)
-                int dx = pos.X - ward.Pos.X;
-                int dz = pos.Z - ward.Pos.Z;
+                int dx = x - ward.Pos.X;
+                int dz = z - ward.Pos.Z;
                 int distanceSquared = dx * dx + dz * dz;
 
                 if (distanceSquared <= radiusSquared)
@@ -8851,38 +8768,18 @@ namespace SpreadingDevastation
         /// </summary>
         private int GetCachedTerrainHeight(int x, int z)
         {
-            // Create cache key from X,Z coordinates (Y is irrelevant for terrain height)
-            long cacheKey = ((long)x << 32) | (uint)z;
-
-            if (terrainHeightCache.TryGetValue(cacheKey, out int cachedHeight))
-            {
-                terrainCacheHits++;
-                return cachedHeight;
-            }
-
-            terrainCacheMisses++;
-
-            // Clear cache if it gets too large (simple eviction strategy)
-            if (terrainHeightCache.Count >= TERRAIN_CACHE_MAX_SIZE)
-            {
-                terrainHeightCache.Clear();
-            }
-
-            // Perform the actual expensive lookup
-            int height = sapi.World.BlockAccessor.GetTerrainMapheightAt(new BlockPos(x, 0, z, 0));
-            terrainHeightCache[cacheKey] = height;
-            return height;
+            // Direct map-chunk array read; the fast reader remembers the current map chunk.
+            // (The old dictionary cache also stored 0 for columns whose map chunk was not
+            // loaded yet and kept returning 0 after they loaded, until its next full clear.)
+            return GetTerrainHeightFast(x, z);
         }
 
         /// <summary>
-        /// Clears the terrain height cache. Call this when chunks are loaded/unloaded
-        /// or periodically to prevent stale data.
+        /// Drops the fast reader's remembered chunk references.
         /// </summary>
         private void ClearTerrainHeightCache()
         {
-            terrainHeightCache.Clear();
-            terrainCacheHits = 0;
-            terrainCacheMisses = 0;
+            ResetFastReader();
         }
 
         /// <summary>

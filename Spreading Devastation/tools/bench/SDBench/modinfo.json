@@ -1,0 +1,10 @@
+{
+    "type": "Code",
+    "modid": "sdbench",
+    "name": "SD Bench",
+    "authors": ["bench"],
+    "description": "Headless benchmark driver for Spreading Devastation. Force-loads a region, seeds devastated chunks, records tick cost, then shuts the server down.",
+    "version": "0.1.0",
+    "side": "Server",
+    "dependencies": { "game": "1.22.0" }
+}

@@ -7,6 +7,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- tools/ holds standalone helpers (schematic generator, the headless benchmark mod);
+         none of it belongs in the mod assembly -->
+    <Compile Remove="tools\**" />
+    <None Remove="tools\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Reference the Vintage Story DLLs (uses APPDATA env var for portability) -->
     <Reference Include="VintagestoryAPI">
       <HintPath>$(APPDATA)\Vintagestory\VintagestoryAPI.dll</HintPath>

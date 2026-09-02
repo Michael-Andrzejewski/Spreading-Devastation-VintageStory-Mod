@@ -75,6 +75,13 @@ namespace SpreadingDevastation
 
         [ProtoMember(21)]
         public int FailedSpawnAttempts = 0; // Count of failed metastasis spawn attempts
+
+        // NOT serialized: throttle for the local saturation scan. That scan reads a full sphere
+        // of blocks and used to run on every 10ms tick once a source was ready to seed a child.
+        [ProtoIgnore]
+        public long LastSaturationCheckMs = 0;
+        [ProtoIgnore]
+        public double LastSaturation = -1;
     }
 
     /// <summary>
@@ -123,6 +130,16 @@ namespace SpreadingDevastation
         // scan. That scan reads ~13k blocks; without a cooldown it ran every 500ms cycle for
         // every empty-frontier chunk and held server ticks at 600ms+ near shorelines.
         public long NextThoroughScanAtMs = 0;
+
+        // NOT serialized: hash index mirroring DevastationFrontier for O(1) membership checks.
+        // Rebuilt automatically whenever the list reference or its length changes, so code that
+        // replaces or edits the list directly (load, commands, tests) stays correct.
+        [ProtoIgnore]
+        public HashSet<long> FrontierIndex;
+        [ProtoIgnore]
+        public List<BlockPos> FrontierIndexedList;
+        [ProtoIgnore]
+        public int FrontierIndexedCount = -1;
 
         [ProtoMember(13)]
         public double LastRepairAttemptTime = 0; // Game time when last repair was attempted
