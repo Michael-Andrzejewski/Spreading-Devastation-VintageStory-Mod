@@ -1299,6 +1299,7 @@ namespace SpreadingDevastation
 
                                 // Only count neighbors the chunk-bounded spread can reach
                                 if (nx < startX || nx >= endX || nz < startZ || nz >= endZ) continue;
+                                if (!SpreadCanReach(nx, ny, nz)) continue;
 
                                 Block neighborBlock = GetBlockFast(nx, ny, nz);
 
@@ -1318,7 +1319,7 @@ namespace SpreadingDevastation
                             }
                         }
                         // Also check if this block itself is convertible (for chunks with no devastation yet)
-                        else if (!foundAnyConvertible && IsConvertibleAt(block, x, scanY, z))
+                        else if (!foundAnyConvertible && SpreadCanReach(x, scanY, z) && IsConvertibleAt(block, x, scanY, z))
                         {
                             foundAnyConvertible = true;
                         }
@@ -4062,7 +4063,8 @@ namespace SpreadingDevastation
                         if (!chunksNeedingRepair.Contains(chunkKey))
                         {
                             chunksNeedingRepair.Enqueue(chunkKey);
-                            sapi.Logger.Warning($"SpreadingDevastation: Detected stuck chunk at ({chunk.ChunkX}, {chunk.ChunkZ}) with {chunk.BlocksDevastated} blocks (attempt {chunk.RepairAttemptCount + 1}), queuing for repair");
+                            string line = $"SpreadingDevastation: Detected stuck chunk at ({chunk.ChunkX}, {chunk.ChunkZ}) with {chunk.BlocksDevastated} blocks (attempt {chunk.RepairAttemptCount + 1}), queuing for repair";
+                            if (chunk.RepairAttemptCount == 0) sapi.Logger.Warning(line); else DebugLog(line);
                         }
                     }
                 }
@@ -4143,7 +4145,7 @@ namespace SpreadingDevastation
             InitializeChunkFrontier(chunk);
 
             int newFrontierCount = chunk.DevastationFrontier?.Count ?? 0;
-            sapi.Logger.Notification($"SpreadingDevastation: Repaired stuck chunk at ({chunk.ChunkX}, {chunk.ChunkZ}), frontier now has {newFrontierCount} blocks (attempt {chunk.RepairAttemptCount}/5)");
+            DebugLog($"SpreadingDevastation: Repaired stuck chunk at ({chunk.ChunkX}, {chunk.ChunkZ}), frontier now has {newFrontierCount} blocks (attempt {chunk.RepairAttemptCount}/5)");
         }
 
         /// <summary>
@@ -6245,6 +6247,11 @@ namespace SpreadingDevastation
                 }
             }
 
+            // Progress resets the scan cooldown: when this frontier next runs dry the thorough
+            // scan answers at once (rebuild or done) instead of the chunk idling into stuck
+            // detection while the cooldown runs out.
+            if (successCount > 0) chunk.NextThoroughScanAtMs = 0;
+
             // Remove exhausted frontier blocks (first match per position, as before)
             FrontierRemoveFirstMatches(chunk, removeKeys);
             newFrontierBlocks.Clear();
@@ -6646,9 +6653,59 @@ namespace SpreadingDevastation
         }
 
         /// <summary>
+        /// True if the chunk spread is allowed to convert a block at this position: at or above
+        /// MinYLevel and, with RequireSourceAirContact, no deeper than ChunkMaxDepthBelowSurface
+        /// under the terrain height. Frontier builders must use this when judging whether a
+        /// devastated block still has work next to it; counting neighbours the spread will
+        /// refuse (seabed rock far below a rusted sea, deep soil) fabricated frontiers that
+        /// exhausted at once and marched such chunks through stuck detection and repair forever.
+        /// </summary>
+        private bool SpreadCanReach(int x, int y, int z)
+        {
+            if (y < 1 || y < config.MinYLevel) return false;
+            if (config.RequireSourceAirContact && config.ChunkMaxDepthBelowSurface >= 0)
+            {
+                int surfaceY = GetCachedTerrainHeight(x, z);
+                if (surfaceY > 0 && y < surfaceY - config.ChunkMaxDepthBelowSurface) return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// True if a devastated block at this position still has a neighbor, inside the chunk,
+        /// that the spread is allowed to convert.
+        /// </summary>
+
+        private bool HasReachableConvertibleNeighbor(int x, int y, int z, int startX, int startZ, BlockPos[] offsets)
+        {
+            for (int oi = 0; oi < offsets.Length; oi++)
+            {
+                var offset = offsets[oi];
+                int nx = x + offset.X, ny = y + offset.Y, nz = z + offset.Z;
+
+                // Only count neighbors the chunk-bounded spread can actually reach.
+                // A frontier whose only convertible neighbor is across the border
+                // can never convert anything, and such fabricated frontiers kept
+                // the stuck-repair loop churning full rescans forever.
+                if (nx < startX || nx >= startX + CHUNK_SIZE ||
+                    nz < startZ || nz >= startZ + CHUNK_SIZE)
+                    continue;
+                if (!SpreadCanReach(nx, ny, nz)) continue;
+
+                Block neighborBlock = GetBlockFast(nx, ny, nz);
+                if (neighborBlock != null && neighborBlock.Id != 0 && !GetBlockInfo(neighborBlock).IsDevastated)
+                {
+                    if (IsConvertibleAt(neighborBlock, nx, ny, nz)) return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
         /// Initializes the frontier for a chunk that doesn't have one (e.g., from older saves or chunk spread).
         /// Searches for existing devastated blocks to use as the frontier.
         /// </summary>
+
         private void InitializeChunkFrontier(DevastatedChunk chunk)
         {
             chunk.FrontierInitialized = true;
@@ -6683,34 +6740,12 @@ namespace SpreadingDevastation
 
                     Block block = GetBlockFast(x, y, z);
 
-                    if (block != null && GetBlockInfo(block).IsDevastated)
+                    // A devastated block is a frontier block when the spread can still convert
+                    // something next to it (diagonal checking if enabled, to catch leaves etc.)
+                    if (block != null && GetBlockInfo(block).IsDevastated &&
+                        HasReachableConvertibleNeighbor(x, y, z, startX, startZ, offsets))
                     {
-                        // Check if this block has any non-devastated neighbors (making it a frontier block)
-                        // Use diagonal checking if enabled to catch isolated blocks like leaves
-                        for (int oi = 0; oi < offsets.Length; oi++)
-                        {
-                            var offset = offsets[oi];
-                            int nx = x + offset.X, ny = y + offset.Y, nz = z + offset.Z;
-
-                            // Only count neighbors the chunk-bounded spread can actually reach.
-                            // A frontier whose only convertible neighbor is across the border
-                            // can never convert anything, and such fabricated frontiers kept
-                            // the stuck-repair loop churning full rescans forever.
-                            if (nx < startX || nx >= startX + CHUNK_SIZE ||
-                                nz < startZ || nz >= startZ + CHUNK_SIZE)
-                                continue;
-
-                            Block neighborBlock = GetBlockFast(nx, ny, nz);
-                            if (neighborBlock != null && neighborBlock.Id != 0 && !GetBlockInfo(neighborBlock).IsDevastated)
-                            {
-                                if (IsConvertibleAt(neighborBlock, nx, ny, nz))
-                                {
-                                    // This is a valid frontier block
-                                    FrontierAdd(chunk, new BlockPos(x, y, z));
-                                    break;
-                                }
-                            }
-                        }
+                        FrontierAdd(chunk, new BlockPos(x, y, z));
                     }
                 }
 
@@ -6718,45 +6753,55 @@ namespace SpreadingDevastation
                 if (chunk.DevastationFrontier.Count >= 20) break;
             }
 
-            // If no devastated blocks found, pick a random surface position to start from
-            // and actually devastate that block so the frontier has a valid starting point
+            // If no devastated blocks found, pick the chunk centre to start from and actually
+            // devastate that block so the frontier has a valid starting point. Over deep water
+            // the terrain height is the lake or sea floor, which the spread can never reach
+            // (it sits below MinYLevel), so seed the water surface there instead. A centre block
+            // that is already devastated only re-enters the frontier if it still has something
+            // reachable next to it; otherwise the frontier stays empty and the thorough scan
+            // decides whether the chunk is done. (Pre-1.5.0 the centre was re-added on every
+            // pass and discarded by the spread on every pass, which starved the scan and marched
+            // finished sea chunks through stuck detection and repair.)
             if (chunk.DevastationFrontier.Count == 0)
             {
                 int x = startX + CHUNK_SIZE / 2;
                 int z = startZ + CHUNK_SIZE / 2;
                 int surfaceY = GetCachedTerrainHeight(x, z);
-                if (surfaceY > 0)
+                int waterY = GetWaterSurfaceY(x, z);
+                int startY = waterY > surfaceY ? waterY : surfaceY;
+                if (startY > 0)
                 {
-                    BlockPos startPos = new BlockPos(x, surfaceY, z);
+                    BlockPos startPos = new BlockPos(x, startY, z);
 
-                    // Actually devastate the starting block so spreading can work
-                    Block startBlock = GetBlockFast(x, surfaceY, z);
+                    Block startBlock = GetBlockFast(x, startY, z);
                     if (startBlock != null && startBlock.Id != 0 && !GetBlockInfo(startBlock).IsDevastated)
                     {
-                        if (TryResolveDevastation(startBlock, x, surfaceY, z, out Block newBlock, out _, out _))
+                        bool seeded = false;
+                        if (SpreadCanReach(x, startY, z) &&
+                            TryResolveDevastation(startBlock, x, startY, z, out Block newBlock, out _, out _) && newBlock != null)
                         {
-                            if (newBlock != null)
-                            {
-                                PlaceBlockFast(newBlock, startPos);
+                            PlaceBlockFast(newBlock, startPos);
 
-                                // Play conversion sound for the original block type
-                                PlayBlockConversionSound(startBlock, startPos);
+                            // Play conversion sound for the original block type
+                            PlayBlockConversionSound(startBlock, startPos);
 
-                                // Spawn smoke particles for devastation effect
-                                SpawnDevastationParticles(startPos, GetBlockInfo(startBlock).IsLiquid);
+                            // Spawn smoke particles for devastation effect
+                            SpawnDevastationParticles(startPos, GetBlockInfo(startBlock).IsLiquid);
 
-                                chunk.BlocksDevastated++;
-                                FrontierAdd(chunk, startPos);
-                            }
+                            chunk.BlocksDevastated++;
+                            FrontierAdd(chunk, startPos);
+                            seeded = true;
                         }
-                        else
+
+                        if (!seeded)
                         {
                             // Block can't be devastated, try to find a nearby convertible block
                             // Use diagonal offsets if enabled for better coverage
                             for (int oi = 0; oi < offsets.Length; oi++)
                             {
                                 var offset = offsets[oi];
-                                int nx = x + offset.X, ny = surfaceY + offset.Y, nz = z + offset.Z;
+                                int nx = x + offset.X, ny = startY + offset.Y, nz = z + offset.Z;
+                                if (!SpreadCanReach(nx, ny, nz)) continue;
                                 Block nearbyBlock = GetBlockFast(nx, ny, nz);
                                 if (nearbyBlock != null && nearbyBlock.Id != 0 && !GetBlockInfo(nearbyBlock).IsDevastated)
                                 {
@@ -6781,8 +6826,12 @@ namespace SpreadingDevastation
                     }
                     else if (startBlock != null && GetBlockInfo(startBlock).IsDevastated)
                     {
-                        // Block is already devastated, just add to frontier
-                        FrontierAdd(chunk, startPos);
+                        // Block is already devastated: it is a frontier only while something
+                        // reachable is still next to it
+                        if (HasReachableConvertibleNeighbor(x, startY, z, startX, startZ, offsets))
+                        {
+                            FrontierAdd(chunk, startPos);
+                        }
                     }
                 }
             }
@@ -6829,6 +6878,9 @@ namespace SpreadingDevastation
             bool foundConvertible = false;
             int convertibleCount = 0;
             int waterSeeded = 0;
+            int devastatedSolid = 0;
+            int devastatedLiquid = 0;
+            int unreachableCount = 0;
 
             // Aggressive scan - check every 2nd block, wide Y range, NO constraints
             // This matches what /dv chunk analyze does but more thoroughly
@@ -6861,8 +6913,22 @@ namespace SpreadingDevastation
 
                         // Check if this is a convertible (non-devastated) block
                         var info = GetBlockInfo(block);
-                        if (!info.IsDevastated && IsConvertibleAt(block, x, scanY, z))
+                        if (info.IsDevastated)
                         {
+                            if (info.IsLiquid) devastatedLiquid++; else devastatedSolid++;
+                        }
+                        else if (IsConvertibleAt(block, x, scanY, z))
+                        {
+                            // Only blocks the spread is allowed to reach count as remaining work.
+                            // Below MinYLevel or deeper than ChunkMaxDepthBelowSurface the spread
+                            // never converts, so such blocks (seabed under a rusted sea, deep
+                            // soil) must not keep a chunk alive forever.
+                            if (!SpreadCanReach(x, scanY, z))
+                            {
+                                unreachableCount++;
+                                continue;
+                            }
+
                             foundConvertible = true;
                             convertibleCount++;
 
@@ -6924,15 +6990,23 @@ namespace SpreadingDevastation
             }
             else if (foundConvertible)
             {
-                // Convertible blocks exist but none are adjacent to devastation, so the
-                // frontier cannot be rebuilt. Do NOT log here: this runs every processing
-                // cycle for such a chunk and spammed the server log. The stuck-chunk
-                // detector reports this condition once (bounded) and queues a repair, and
-                // unrepairable chunks are now skipped entirely in SpreadDevastationInChunk.
+                // Convertible blocks exist but none of them touch devastation, so nothing in
+                // this chunk can spread any further: the frontier cannot be rebuilt now and a
+                // repair (which only re-samples for the same frontier) cannot change that.
+                // Typical case: a rusted sea or lake surface over convertible seabed that the
+                // surface spread can never reach. Pre-1.5.0 such a chunk fell into stuck
+                // detection, five repair scans and six warnings before being branded
+                // unrepairable. Mark it done in one step instead. Water-dominated chunks get
+                // the full devastation level (their block count never reaches the land
+                // estimate); land chunks keep their estimate. Load-time rebuilds re-check.
+                chunk.IsFullyDevastated = true;
+                bool waterDominated = devastatedLiquid >= devastatedSolid && devastatedLiquid > 0;
+                if (waterDominated) chunk.DevastationLevel = 1.0;
+                sapi.Logger.Notification($"SpreadingDevastation: Chunk ({chunk.ChunkX}, {chunk.ChunkZ}) done: {convertibleCount} reachable convertible blocks remain but none touch devastation, {unreachableCount} out of reach ({(waterDominated ? "water" : "land")} chunk, {chunk.BlocksDevastated} blocks devastated)");
             }
             else
             {
-                DebugLog($"SpreadingDevastation: Thorough scan of chunk ({chunk.ChunkX}, {chunk.ChunkZ}) found no convertible blocks - truly done");
+                DebugLog($"SpreadingDevastation: Thorough scan of chunk ({chunk.ChunkX}, {chunk.ChunkZ}) found no reachable convertible blocks ({unreachableCount} out of reach) - truly done");
             }
 
             return foundConvertible;
