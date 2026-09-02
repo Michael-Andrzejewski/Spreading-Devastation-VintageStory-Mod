@@ -66,3 +66,19 @@ of work dropped.
 On this world the on-load frontier rebuild was never the dominant cost in either build
 (the worst tick is the same in both); the difference is that 1.5.0 spreads that rebuild
 over several ticks within a 12 ms budget instead of doing every loaded chunk in one tick.
+
+## Compare within one session only
+
+Machine load moved the same 1.4.4 build from 108 ms to 375 ms of mod time per second
+between a morning and an afternoon run (Zoom and other services active later). Always
+rerun the baseline next to the candidate; only ratios from adjacent runs mean anything.
+Afternoon pair, identical conditions: 1.5.0 final vs 1.4.4 = 0.44x mod time, 0.38x p95,
+0.52x worst tick, 0.55x CPU, 0.18x allocations, throughput +3%.
+
+## Sea chunk churn
+
+Before the frontier reach fixes, the ocean-heavy seed set produced stuck-chunk warnings
+and unrepairable chunks within one 150 s run (rusted sea chunks top out just under the
+1000-block shortcut and every builder counted the unreachable seabed as work). After the
+fixes: zero stuck, zero unrepairable across four consecutive runs, and with debug logging
+on, no thorough scan even fires during the run.

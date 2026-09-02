@@ -4040,7 +4040,7 @@ namespace SpreadingDevastation
                     // actually got a spread turn this tick, so budget-skipped chunks never
                     // drift toward false stuck detection.
                     bool frontierEmpty = chunk.DevastationFrontier == null || chunk.DevastationFrontier.Count == 0;
-                    if (frontierEmpty && chunk.FrontierInitialized && !chunk.IsFullyDevastated)
+                    if (frontierEmpty && chunk.FrontierInitialized && !chunk.IsFullyDevastated && !chunk.ScanPending)
                     {
                         chunk.ConsecutiveEmptyFrontierChecks++;
                     }
@@ -6019,8 +6019,21 @@ namespace SpreadingDevastation
                 // ~13k blocks, and running it every 500ms cycle for every empty-frontier
                 // chunk (the pre-1.4.2 behavior) held server ticks at 600ms+ whenever a few
                 // shoreline chunks were churning through stuck detection.
+                // A chunk that converted a whole batch since its last scan (a finished sea
+                // surface, a land front that ran out) gets its scan at once; a chunk whose
+                // frontier keeps running dry after a handful of conversions (the last
+                // scattered cells of a nearly rusted surface, refilled a few at a time by
+                // the sampler) waits for the cooldown, and stuck detection ignores it while
+                // it waits.
                 long nowMs = Environment.TickCount64;
-                if (nowMs < chunk.NextThoroughScanAtMs) return;
+                bool scanNow = chunk.ConversionsSinceScan >= 300 || nowMs >= chunk.NextThoroughScanAtMs;
+                if (!scanNow)
+                {
+                    chunk.ScanPending = true;
+                    return;
+                }
+                chunk.ScanPending = false;
+                chunk.ConversionsSinceScan = 0;
                 chunk.NextThoroughScanAtMs = nowMs + 10000;
 
                 // Do a thorough scan to find any remaining convertible blocks
@@ -6247,10 +6260,7 @@ namespace SpreadingDevastation
                 }
             }
 
-            // Progress resets the scan cooldown: when this frontier next runs dry the thorough
-            // scan answers at once (rebuild or done) instead of the chunk idling into stuck
-            // detection while the cooldown runs out.
-            if (successCount > 0) chunk.NextThoroughScanAtMs = 0;
+            chunk.ConversionsSinceScan += successCount;
 
             // Remove exhausted frontier blocks (first match per position, as before)
             FrontierRemoveFirstMatches(chunk, removeKeys);

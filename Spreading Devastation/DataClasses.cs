@@ -141,6 +141,14 @@ namespace SpreadingDevastation
         [ProtoIgnore]
         public int FrontierIndexedCount = -1;
 
+        // NOT serialized: conversions since the last thorough scan (a big batch earns an
+        // immediate scan when the frontier next runs dry) and whether a scan is waiting on
+        // its cooldown (stuck detection stays quiet meanwhile).
+        [ProtoIgnore]
+        public int ConversionsSinceScan = 0;
+        [ProtoIgnore]
+        public bool ScanPending = false;
+
         [ProtoMember(13)]
         public double LastRepairAttemptTime = 0; // Game time when last repair was attempted
 
