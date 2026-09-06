@@ -4891,6 +4891,10 @@ namespace SpreadingDevastation
 
             if (!isStormActive) return;
 
+            // Spawning new devastation around players is opt-in via TemporalStormSpawnEnabled.
+            // The TemporalStormSpeedMultiplier boost (handled in GetEffectiveSpeedMultiplier) still applies.
+            if (!config.TemporalStormSpawnEnabled) return;
+
             double currentTime = sapi.World.Calendar.TotalHours;
 
             // Convert spawn interval from seconds to hours
