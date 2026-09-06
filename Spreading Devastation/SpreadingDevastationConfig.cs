@@ -264,6 +264,13 @@ namespace SpreadingDevastation
         // === Rift Ward Settings ===
 
         /// <summary>
+        /// Re-send nearby rift ward blocks to a player a few seconds after they join
+        /// (default: true). Works around the base game sometimes showing a ward as
+        /// invisible and inactive to a freshly logged-in player until they right-click it.
+        /// </summary>
+        public bool RiftWardResyncOnJoin { get; set; } = true;
+
+        /// <summary>
         /// Protection radius in blocks for rift wards (default: 128).
         /// Rift wards prevent devastation from spreading within this radius.
         /// </summary>
@@ -758,6 +765,29 @@ namespace SpreadingDevastation
         /// Uses the game calendar (not real time). Set to -1 to disable automatic initial spawning.
         /// </summary>
         public double InitialSpawnDelayDays { get; set; } = -1.0;
+
+        /// <summary>
+        /// The initial spawn only happens near a player who is at least this many blocks
+        /// (horizontal) from the world's default spawn point (default: 0 = anywhere).
+        /// Lets a server keep the starting area clean until people have spread out.
+        /// Only used together with InitialSpawnDelayDays.
+        /// </summary>
+        public int InitialSpawnMinDistanceFromSpawn { get; set; } = 0;
+
+        /// <summary>
+        /// Ramp the spread speed up over this many in-game days (default: 0 = no ramp).
+        /// The effective speed starts at SpeedRampStartFraction of normal and reaches
+        /// full speed after this many days, counted from InitialSpawnDelayDays when that
+        /// is set, otherwise from the start of the world. For a slow-burn playthrough
+        /// try 60 days with a start fraction of 0.1.
+        /// </summary>
+        public double SpeedRampDays { get; set; } = 0;
+
+        /// <summary>
+        /// Where the speed ramp starts, as a fraction of normal speed (default: 0.1).
+        /// Only used when SpeedRampDays is above 0.
+        /// </summary>
+        public double SpeedRampStartFraction { get; set; } = 0.1;
 
         // === Render Distance Edge Spawning Settings ===
 

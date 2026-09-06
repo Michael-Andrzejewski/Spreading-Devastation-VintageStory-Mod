@@ -770,6 +770,39 @@ namespace SpreadingDevastation
         /// Called when a player joins the game. Sends immediate sync of all devastation data
         /// so they don't have to wait for the periodic sync timer.
         /// </summary>
+        // The base game sometimes shows a rift ward as invisible and inert to a
+        // player who just logged in until they right-click it (reported with and
+        // without this mod). Re-sending the block and its entity a few seconds
+        // after join, once the player's chunks have arrived, nudges the client
+        // into drawing it. Cheap: a handful of wards, twice per join.
+        private void ScheduleRiftWardResync(IServerPlayer player)
+        {
+            foreach (int delayMs in new[] { 8000, 25000 })
+            {
+                sapi.Event.RegisterCallback(dt =>
+                {
+                    try
+                    {
+                        if (player?.Entity == null || activeRiftWards == null) return;
+                        var acc = sapi.World.BlockAccessor;
+                        Vec3d p = player.Entity.Pos.XYZ;
+                        foreach (RiftWard ward in activeRiftWards.ToArray())
+                        {
+                            if (ward?.Pos == null) continue;
+                            if (ward.Pos.DistanceSqTo(p.X, p.Y, p.Z) > 320.0 * 320.0) continue;
+                            if (acc.GetChunkAtBlockPos(ward.Pos) == null) continue;
+                            acc.MarkBlockDirty(ward.Pos);
+                            acc.MarkBlockEntityDirty(ward.Pos);
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        sapi.Logger.Warning($"SpreadingDevastation: rift ward resync failed: {e.Message}");
+                    }
+                }, delayMs);
+            }
+        }
+
         private void OnPlayerJoin(IServerPlayer player)
         {
             if (player?.Entity == null || serverNetworkChannel == null) return;
@@ -797,6 +830,8 @@ namespace SpreadingDevastation
                 InterpolationSpeed = config.FogInterpolationSpeed
             };
             serverNetworkChannel.SendPacket(fogPacket, player);
+
+            if (config.RiftWardResyncOnJoin) ScheduleRiftWardResync(player);
 
             // Send music config immediately
             var musicPacket = new MusicConfigPacket
@@ -5139,6 +5174,25 @@ namespace SpreadingDevastation
             IServerPlayer player = allPlayers[sapi.World.Rand.Next(allPlayers.Length)] as IServerPlayer;
             if (player?.Entity == null) return;
 
+            // Keep the starting area clean until someone has travelled far enough.
+            if (config.InitialSpawnMinDistanceFromSpawn > 0)
+            {
+                try
+                {
+                    EntityPos spawn = sapi.World.DefaultSpawnPosition;
+                    if (spawn != null)
+                    {
+                        double dx = player.Entity.Pos.X - spawn.X;
+                        double dz = player.Entity.Pos.Z - spawn.Z;
+                        if (Math.Sqrt(dx * dx + dz * dz) < config.InitialSpawnMinDistanceFromSpawn) return;
+                    }
+                }
+                catch (Exception)
+                {
+                    // No usable spawn position (headless test servers); do not gate.
+                }
+            }
+
             int playerChunkX = (int)player.Entity.Pos.X / CHUNK_SIZE;
             int playerChunkZ = (int)player.Entity.Pos.Z / CHUNK_SIZE;
 
@@ -5192,6 +5246,16 @@ namespace SpreadingDevastation
         private double GetEffectiveSpeedMultiplier()
         {
             double baseSpeed = config.SpeedMultiplier;
+
+            // Slow start: scale from SpeedRampStartFraction up to full speed over
+            // SpeedRampDays, counted from the initial spawn day when one is set.
+            if (config.SpeedRampDays > 0 && sapi != null)
+            {
+                double rampStart = config.InitialSpawnDelayDays > 0 ? config.InitialSpawnDelayDays : 0;
+                double t = (sapi.World.Calendar.TotalDays - rampStart) / config.SpeedRampDays;
+                double from = Math.Clamp(config.SpeedRampStartFraction, 0.0, 1.0);
+                baseSpeed *= from + (1.0 - from) * Math.Clamp(t, 0.0, 1.0);
+            }
 
             if (config.TemporalStormEffectsEnabled && IsTemporalStormActive())
             {

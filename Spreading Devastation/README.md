@@ -116,17 +116,31 @@ Somewhere in every world (about 2,500 to 4,000 blocks from the map center) rises
 
 ## Building from Source
 
-1. Set the `VINTAGE_STORY` environment variable to your Vintage Story installation directory
-2. Run `dotnet build`
-3. The mod will be packaged as `SpreadingDevastation.zip` in the bin folder
+1. Have Vintage Story 1.22 installed at `%APPDATA%\Vintagestory` (the csproj references its DLLs)
+2. Run `dotnet build -c Release` inside `Spreading Devastation/`
+3. The mod is packaged as `SpreadingDevastation_v<version>.zip` in the bin folder
+
+The `backport-1.21` branch holds the 1.21 build; it compiles against a 1.21.6 install (see its csproj for the reference path).
 
 ## Configuration
 
-This mod currently has no configuration options. Rifts will always spread devastation while active.
+Everything is configurable. The file is `VintagestoryData/ModConfig/SpreadingDevastationConfig.json`, written with defaults on first run. **See [CONFIG.md](CONFIG.md) for every setting, its default and what it does** (generated from the source comments by `tools/gen_config_doc.py`).
+
+The settings people ask about most:
+
+- `SpeedMultiplier` and `MaxSpeedMultiplier`: how fast devastation spreads overall.
+- `InitialSpawnDelayDays`, `InitialSpawnMinDistanceFromSpawn`, `SpeedRampDays`, `SpeedRampStartFraction`: a slow start. Wait N in-game days, keep the spawn area clean, and ramp the speed up over time.
+- `TemporalStormEffectsEnabled`, `TemporalStormSpeedMultiplier`, `TemporalStormSpawnEnabled`: storms speed spread up; storms seeding brand new devastation around players is off by default.
+- `RiftWardProtectionRadius`, `RiftWardHealingEnabled`, `RiftWardTemporalStormShrinkEnabled`, `RiftWardTemporalStormShrinkFraction`: what wards protect and how storms weaken them.
+- `MetastasisThreshold`: blocks devastated before a source spawns a new one.
+- `AnimalInsanityEnabled`, `TraderRemovalEnabled`: what happens to animals and traders in devastated land.
+- `MusicSoundFile`, `MusicVolume`: the track played inside devastation. Any sound asset path works, so a custom track can be dropped in.
+
+Devastation only converts blocks in loaded chunks. Land far from every player pauses until someone comes back; spread does not continue "offscreen".
 
 ## Compatibility
 
-- **Vintage Story**: 1.21.0+
+- **Vintage Story**: 1.22 on `main`; 1.21 on the `backport-1.21` branch
 - **Side**: Server-side (clients don't need to install it)
 
 ## Credits
@@ -136,4 +150,17 @@ Based on the spreading devastation mechanic from "Temporality Plus" by IdiotMage
 ## License
 
 Feel free to modify and redistribute.
+
+## Changelog
+
+### 1.6.0
+
+- New slow-start settings: `InitialSpawnMinDistanceFromSpawn` keeps the initial spawn away from the world spawn, and `SpeedRampDays` plus `SpeedRampStartFraction` ramp the spread speed up over time.
+- Rift wards are re-sent to a player a few seconds after they join (`RiftWardResyncOnJoin`), a workaround for wards showing as invisible and inactive after a relog until right-clicked.
+- Handbook: a guide page, "Guide: Spreading Devastation".
+- `CONFIG.md`: a generated reference for all settings. The README no longer claims the mod has no configuration.
+
+### 1.0.16 (1.21 branch)
+
+- Storms no longer seed new devastation around players by default. The `TemporalStormSpawnEnabled` switch from 1.1.0 is now on the 1.21 build too; the speed boost during storms still applies. This is the behaviour that turned a night's sleep into 98 devastated chunks.
 
