@@ -61,6 +61,8 @@
     </ItemGroup>
     <!-- Build the new zip in bin first (bin is never locked by the game) -->
     <Delete Files="@(OldZipsBin)" />
+    <!-- Wipe the staging folder first so a deleted or renamed asset never lingers in the zip -->
+    <RemoveDir Directories="$(ModOutDir)\mod\" />
     <Copy SourceFiles="@(PackageFiles)" DestinationFolder="$(ModOutDir)\mod\" />
     <!-- Copy assets folder preserving directory structure -->
     <Copy SourceFiles="@(AssetFiles)" DestinationFiles="@(AssetFiles->'$(ModOutDir)\mod\%(Identity)')" />
