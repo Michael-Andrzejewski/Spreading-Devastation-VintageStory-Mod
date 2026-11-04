@@ -22,6 +22,11 @@ namespace SpreadingDevastation
         private float currentIntensity = 0f;
         private float targetIntensity = 0f;
 
+        // Set while the current sound comes from the game's music engine (files under music/).
+        // Priority 3.5 is above every track in the game's musicconfig, so its own music stays quiet here.
+        private MusicTrack currentMusicTrack = null;
+        private const float MusicTrackPriority = 3.5f;
+
         // Timing
         private double soundStartTime = 0;
         private double silenceStartTime = 0;
@@ -155,6 +160,15 @@ namespace SpreadingDevastation
                         StartNextSound();
                     }
                 }
+                else if (currentMusicTrack != null && currentSound != null && currentSound.IsDisposed)
+                {
+                    // The music engine replaced this track with a higher priority one
+                    currentMusicTrack = null;
+                    currentSound = null;
+                    currentSoundFile = null;
+                    isPlaying = false;
+                    StartSilence();
+                }
                 else if (isPlaying)
                 {
                     // Update volume
@@ -191,16 +205,20 @@ namespace SpreadingDevastation
             // Decide whether to have silence or play another sound
             if (rand.NextDouble() < silenceChance)
             {
-                // Enter silence period
-                isInSilence = true;
-                silenceStartTime = capi.World.ElapsedMilliseconds / 1000.0;
-                currentSilenceDuration = minSilenceDuration + rand.NextDouble() * (maxSilenceDuration - minSilenceDuration);
+                StartSilence();
             }
             else
             {
                 // Play next sound immediately
                 StartNextSound();
             }
+        }
+
+        private void StartSilence()
+        {
+            isInSilence = true;
+            silenceStartTime = capi.World.ElapsedMilliseconds / 1000.0;
+            currentSilenceDuration = minSilenceDuration + rand.NextDouble() * (maxSilenceDuration - minSilenceDuration);
         }
 
         private void StartNextSound()
@@ -241,6 +259,12 @@ namespace SpreadingDevastation
 
                 AssetLocation location = GetSoundLocation(soundFile);
 
+                if (location.PathStartsWith("music/"))
+                {
+                    LoadAndPlayMusicTrack(location, soundFile);
+                    return;
+                }
+
                 currentSound = capi.World.LoadSound(new SoundParams()
                 {
                     Location = location,
@@ -269,20 +293,88 @@ namespace SpreadingDevastation
             }
         }
 
+        // World.LoadSound reads a table that holds every file under sounds/. A file under music/
+        // only enters that table when the music engine loads it as a track, so music files go
+        // through StartTrack, the same call the game's Devastation location uses. The file loads
+        // on the engine's thread and the callback runs later on the main thread.
+        private void LoadAndPlayMusicTrack(AssetLocation location, string soundFile)
+        {
+            MusicTrack track = null;
+            track = capi.StartTrack(location, MusicTrackPriority, EnumSoundType.MusicGlitchunaffected, sound =>
+            {
+                // Stopped while the file was loading. The engine disposes the sound itself.
+                if (track == null || track != currentMusicTrack) return;
+
+                if (sound == null)
+                {
+                    currentMusicTrack = null;
+                    currentSoundFile = null;
+                    isPlaying = false;
+                    StartSilence();
+                    return;
+                }
+
+                currentSound = sound;
+                sound.SetLooping(true);
+                sound.SetVolume(currentIntensity * volume);
+                sound.Start();
+
+                // Play a whole song instead of cutting it after the usual 30 to 90 seconds
+                currentSoundDuration = Math.Max(currentSoundDuration, sound.SoundLengthSeconds);
+            });
+
+            if (track == null)
+            {
+                // A higher priority track is playing. Try again after a silence.
+                StartSilence();
+                return;
+            }
+
+            currentMusicTrack = track;
+            currentSoundFile = soundFile;
+            isPlaying = true;
+        }
+
         private AssetLocation GetSoundLocation(string soundFile)
         {
-            if (soundFile.StartsWith("effect/") || soundFile.StartsWith("music/") || soundFile.StartsWith("ambient/"))
+            string file = soundFile.Trim().ToLowerInvariant();
+
+            // A full domain:path, such as game:music/devastation-erelfight
+            int colon = file.IndexOf(':');
+            if (colon > 0)
             {
-                return new AssetLocation("game", "sounds/" + soundFile.ToLowerInvariant());
+                string path = file.Substring(colon + 1);
+                if (!path.StartsWith("music/") && !path.StartsWith("sounds/")) path = "sounds/" + path;
+                return new AssetLocation(file.Substring(0, colon), path);
+            }
+
+            if (file.StartsWith("music/"))
+            {
+                return new AssetLocation("game", file);
+            }
+            else if (file.StartsWith("effect/") || file.StartsWith("ambient/"))
+            {
+                return new AssetLocation("game", "sounds/" + file);
             }
             else
             {
-                return new AssetLocation("spreadingdevastation", "sounds/music/" + soundFile.ToLowerInvariant());
+                return new AssetLocation("spreadingdevastation", "sounds/music/" + file);
             }
         }
 
         private void StopCurrentSound(bool fade)
         {
+            if (currentMusicTrack != null)
+            {
+                // The music engine owns this sound. FadeOut disposes it, even if it is still loading.
+                currentMusicTrack.FadeOut(fade ? 1.5f : 0.1f);
+                currentMusicTrack = null;
+                currentSound = null;
+                currentSoundFile = null;
+                isPlaying = false;
+                return;
+            }
+
             if (currentSound != null)
             {
                 if (fade && currentSound.IsPlaying)
