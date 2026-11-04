@@ -167,6 +167,9 @@ namespace SpreadingDevastation
         [ProtoMember(18)]
         public double NextSpawnTime = 0; // Game time when next spawn is allowed (randomized interval)
 
+        [ProtoMember(19)]
+        public bool BrokenGearRolled = false; // Whether this chunk had its one roll for a broken gear
+
         // Helper to get chunk key for dictionary lookup
         public long ChunkKey => ((long)ChunkX << 32) | (uint)ChunkZ;
 

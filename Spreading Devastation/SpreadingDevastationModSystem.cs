@@ -541,6 +541,9 @@ namespace SpreadingDevastation
             // Process initial spawn check every 5 seconds (game calendar based, one-time event)
             api.Event.RegisterGameTickListener(ProcessInitialSpawn, 5000);
 
+            // Scatter broken gears on fully devastated chunks
+            api.Event.RegisterGameTickListener(ProcessBrokenGears, 10000);
+
             // Process temporal storm devastation every 1 second (actual interval controlled by config)
             api.Event.RegisterGameTickListener(ProcessTemporalStormDevastation, 1000);
 
