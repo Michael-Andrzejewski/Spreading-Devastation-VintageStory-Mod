@@ -328,7 +328,7 @@ namespace SpreadingDevastation
 
         /// <summary>
         /// Whether rift ward protection radius shrinks during temporal storms (default: true).
-        /// When enabled, rift ward protection is weakened during storms.
+        /// When enabled, rift ward protection is weakened during storms. Mini rift wards shrink too.
         /// </summary>
         public bool RiftWardTemporalStormShrinkEnabled { get; set; } = true;
 

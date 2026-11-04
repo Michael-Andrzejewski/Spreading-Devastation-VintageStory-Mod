@@ -261,11 +261,11 @@ namespace SpreadingDevastation
 
         /// <summary>
         /// Gets the effective protection radius for this ward.
-        /// Returns CustomProtectionRadius if set, otherwise the provided default.
+        /// Returns CustomProtectionRadius times customRadiusScale if set, otherwise the provided default.
         /// </summary>
-        public int GetEffectiveRadius(int defaultRadius)
+        public int GetEffectiveRadius(int defaultRadius, double customRadiusScale = 1.0)
         {
-            return CustomProtectionRadius > 0 ? CustomProtectionRadius : defaultRadius;
+            return CustomProtectionRadius > 0 ? Math.Max((int)(CustomProtectionRadius * customRadiusScale), 1) : defaultRadius;
         }
 
         /// <summary>

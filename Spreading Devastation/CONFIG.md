@@ -53,7 +53,7 @@ Generated from the source comments by `tools/gen_config_doc.py`; do not edit by 
 | `RiftWardRadialCleanEnabled` | bool | `true` | [DEPRECATED] Use RiftWardCleanMode instead. Kept for config compatibility. If RiftWardCleanMode is not set, this determines radial (true) vs random (false). |
 | `RiftWardStabilityRestoreEnabled` | bool | `true` | Whether rift wards should restore temporal stability to players within their protection radius (default: true). Players in rift ward protected areas will gradually regain temporal stability. |
 | `RiftWardStabilityRestoreRate` | double | `0.0005` | Temporal stability restore rate per 500ms tick when player is in rift ward protected area (default: 0.0005). This is approximately 0.1% per second, or about 10% per 100 seconds. |
-| `RiftWardTemporalStormShrinkEnabled` | bool | `true` | Whether rift ward protection radius shrinks during temporal storms (default: true). When enabled, rift ward protection is weakened during storms. |
+| `RiftWardTemporalStormShrinkEnabled` | bool | `true` | Whether rift ward protection radius shrinks during temporal storms (default: true). When enabled, rift ward protection is weakened during storms. Mini rift wards shrink too. |
 | `RiftWardTemporalStormShrinkFraction` | double | `0.2` | Fraction by which rift ward protection radius shrinks during temporal storms (default: 0.2 = 20%). A value of 0.2 means a 100 block radius becomes 80 blocks during storms. Range: 0.0 (no shrink) to 1.0 (complete loss of protection). |
 | **Devastation Fog Effect Settings** | | | |
 | `FogEffectEnabled` | bool | `true` | Whether to show fog/sky color effect in devastated chunks (default: true). |
