@@ -1,10 +1,9 @@
 # Spreading Devastation
 
-A Vintage Story mod that makes temporal rifts and manually-marked blocks spread devastation 10x faster than normal.
+A Vintage Story mod that makes devastation spread from manually-marked blocks and chunks. A server can also make it start on its own.
 
 ## Features
 
-- **Temporal rifts actively corrupt the landscape** around them at 10x speed
 - **Manual devastation sources** - mark any block to spread devastation outward
 - **Manual healing sources** - mark any block to heal devastation outward
 - **Smart outward spreading** - starts at center, naturally expands outward
@@ -64,7 +63,7 @@ Somewhere in every world (about 2,500 to 4,000 blocks from the map center) rises
 ## How It Works
 
 ### Spreading Mechanic
-1. **Rifts**: Every 10ms (100x per second), each active temporal rift devastates 1 random block within 8 blocks
+1. Temporal rifts do not spread devastation.
 2. **Manual Sources**: Every 10ms, each manually-marked source devastates/heals X blocks (where X = amount parameter)
 3. **Outward Expansion**: Sources use distance-weighted random selection to heavily favor closer blocks
    - 75% of attempts target the inner 25% of the radius
