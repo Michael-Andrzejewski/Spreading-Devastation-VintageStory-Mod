@@ -2747,6 +2747,41 @@ namespace SpreadingDevastation
                 devastatedBlock = "devgrowth-shard";
                 regeneratesTo = "none";
             }
+            // Game 1.22 merged the berry bushes into fruitingbush-{wild|grown}-{type}-{cover}
+            else if (path.StartsWith("fruitingbush-"))
+            {
+                devastatedBlock = "devgrowth-thorns";
+                regeneratesTo = "leavesbranchy-grown-oak";
+            }
+            // Game 1.22 foliage and hanging plants that the "leaves-" rules above miss
+            else if (path.StartsWith("leavesnarrow-") || path.StartsWith("leavesbranchystatic-") ||
+                     path.StartsWith("bambooleaves-") || (path.StartsWith("ferntree-") && path.EndsWith("-foliage")) ||
+                     path.StartsWith("wildvine-") || path.StartsWith("wildvinestatic-") ||
+                     path.StartsWith("hanginglichen-"))
+            {
+                devastatedBlock = "devgrowth-bush";
+                regeneratesTo = "none";
+            }
+            // Bamboo stalks and fern tree trunks age like other tree trunks
+            else if (path.StartsWith("bamboo-") || path.StartsWith("ferntree-"))
+            {
+                devastatedBlock = "log-grown-aged-ud";
+                regeneratesTo = "none";
+            }
+            // Game 1.22 small plants (tallfern has no variants, so no hyphen)
+            else if (path.StartsWith("herb-") || path == "tallfern" || path.StartsWith("sapling-") ||
+                     path.StartsWith("fruitingbushcutting-") || path.StartsWith("barrelcactus-") ||
+                     path.StartsWith("saguarocactus") || path.StartsWith("silvertorchcactus"))
+            {
+                devastatedBlock = "devgrowth-shrike";
+                regeneratesTo = "none";
+            }
+            // Pumpkin vines and fruit, and crops that already died
+            else if (path.StartsWith("pumpkin-") || path == "deadcrop")
+            {
+                devastatedBlock = "devgrowth-shard";
+                regeneratesTo = "none";
+            }
 
             // ========== LOGS AND WOOD - AGING CONVERSIONS ==========
             // Aged blocks don't regenerate - aging is permanent
@@ -3352,21 +3387,35 @@ namespace SpreadingDevastation
             }
             // Leaves/foliage blocks
             else if (path.StartsWith("leavesbranchy-") || path.StartsWith("leaves-") ||
-                     path.StartsWith("fruittree-foliage"))
+                     path.StartsWith("fruittree-foliage") || path.StartsWith("leavesnarrow-") ||
+                     path.StartsWith("leavesbranchystatic-") || path.StartsWith("bambooleaves-") ||
+                     (path.StartsWith("ferntree-") && path.EndsWith("-foliage")) ||
+                     path.StartsWith("wildvine-") || path.StartsWith("wildvinestatic-") ||
+                     path.StartsWith("hanginglichen-"))
             {
                 return "leaves";
+            }
+            // Bamboo stalks and fern trees sound like the logs they turn into
+            else if (path.StartsWith("bamboo-") || path.StartsWith("ferntree-"))
+            {
+                return "wood";
             }
             // Plant blocks (grass, flowers, ferns, mushrooms, crops)
             else if (path.StartsWith("tallgrass-") || path.StartsWith("flower-") ||
                      path.StartsWith("fern-") || path.StartsWith("crop-") ||
                      path.StartsWith("mushroom-") || path.StartsWith("tallplant-") ||
-                     path.StartsWith("waterlily"))
+                     path.StartsWith("waterlily") || path.StartsWith("herb-") ||
+                     path == "tallfern" || path.StartsWith("sapling-") ||
+                     path.StartsWith("fruitingbushcutting-") || path.StartsWith("pumpkin-") ||
+                     path == "deadcrop" || path.StartsWith("barrelcactus-") ||
+                     path.StartsWith("saguarocactus") || path.StartsWith("silvertorchcactus"))
             {
                 return "plant";
             }
             // Berry bushes and similar
             else if (path.StartsWith("smallberrybush-") || path.StartsWith("largeberrybush-") ||
-                     path.StartsWith("bigberrybush-") || path.StartsWith("wildberrybush-"))
+                     path.StartsWith("bigberrybush-") || path.StartsWith("wildberrybush-") ||
+                     path.StartsWith("fruitingbush-"))
             {
                 return "leaves"; // Berry bushes sound like leaves
             }
