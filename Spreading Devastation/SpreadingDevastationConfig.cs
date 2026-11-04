@@ -775,6 +775,15 @@ namespace SpreadingDevastation
         public int InitialSpawnMinDistanceFromSpawn { get; set; } = 0;
 
         /// <summary>
+        /// The initial spawn waits until any player has this story flag (default: empty = do not wait).
+        /// Flags come from the game's dialogues. "gavelens" means a player brought the Lens from
+        /// the Devastation location to Tobias. Other examples: "hasmettobias", "wallquestcompleted",
+        /// "gerhardtquestcompleted", "agnieszkaquestcompleted".
+        /// Only used together with InitialSpawnDelayDays.
+        /// </summary>
+        public string InitialSpawnRequiredStoryFlag { get; set; } = "";
+
+        /// <summary>
         /// Ramp the spread speed up over this many in-game days (default: 0 = no ramp).
         /// The effective speed starts at SpeedRampStartFraction of normal and reaches
         /// full speed after this many days, counted from InitialSpawnDelayDays when that
