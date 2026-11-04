@@ -129,7 +129,7 @@ Everything is configurable. The file is `VintagestoryData/ModConfig/SpreadingDev
 The settings people ask about most:
 
 - `SpeedMultiplier` and `MaxSpeedMultiplier`: how fast devastation spreads overall.
-- `InitialSpawnDelayDays`, `InitialSpawnMinDistanceFromSpawn`, `SpeedRampDays`, `SpeedRampStartFraction`: a slow start. Wait N in-game days, keep the spawn area clean, and ramp the speed up over time.
+- `InitialSpawnDelayDays`, `InitialSpawnMinDistanceFromSpawn`, `InitialSpawnRequiredStoryFlag`, `SpeedRampDays`, `SpeedRampStartFraction`: a slow start. Wait N in-game days, keep the spawn area clean, wait for a point in the story (for example `gavelens`, when a player brings the Lens to Tobias), and ramp the speed up over time.
 - `TemporalStormEffectsEnabled`, `TemporalStormSpeedMultiplier`, `TemporalStormSpawnEnabled`: storms speed spread up; storms seeding brand new devastation around players is off by default.
 - `RiftWardProtectionRadius`, `RiftWardHealingEnabled`, `RiftWardTemporalStormShrinkEnabled`, `RiftWardTemporalStormShrinkFraction`: what wards protect and how storms weaken them.
 - `MetastasisThreshold`: blocks devastated before a source spawns a new one.

@@ -5285,6 +5285,9 @@ namespace SpreadingDevastation
             double currentDays = sapi.World.Calendar.TotalDays;
             if (currentDays < config.InitialSpawnDelayDays) return;
 
+            // Optionally wait until a player has reached a point in the story
+            if (!string.IsNullOrEmpty(config.InitialSpawnRequiredStoryFlag) && !AnyPlayerHasStoryFlag(config.InitialSpawnRequiredStoryFlag)) return;
+
             // Time has been reached - try to spawn devastation for a random online player
             var allPlayers = sapi.World.AllOnlinePlayers;
             if (allPlayers == null || allPlayers.Length == 0) return;
@@ -5333,6 +5336,26 @@ namespace SpreadingDevastation
                 }
             }
             // If spawn failed, we'll try again on the next tick
+        }
+
+        /// <summary>
+        /// Reads the flags the game's dialogues store per player in VariablesModSystem. They live in
+        /// the save under "dialogueData", so a player who is offline still counts. For example,
+        /// the Tobias dialogue sets player.gavelens to "true" when a player hands over the Lens.
+        /// </summary>
+        private bool AnyPlayerHasStoryFlag(string flag)
+        {
+            if (flag.StartsWith("player.", StringComparison.Ordinal)) flag = flag.Substring(7);
+
+            var playerVariables = sapi.ModLoader.GetModSystem<VariablesModSystem>()?.VarData?.PlayerVariables;
+            if (playerVariables == null) return false;
+
+            foreach (var entry in playerVariables)
+            {
+                if (entry.Value?[flag] == "true") return true;
+            }
+
+            return false;
         }
 
         // ==================== Temporal Storm Devastation System ====================
