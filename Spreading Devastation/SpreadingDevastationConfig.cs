@@ -494,6 +494,19 @@ namespace SpreadingDevastation
         public bool TraderRemovalEnabled { get; set; } = true;
 
         /// <summary>
+        /// Whether the game's broken gears appear on fully devastated land (default: true).
+        /// Each fully devastated chunk gets one roll, ever. Gears are decoration only.
+        /// Healing does not remove them, but a player can break them.
+        /// </summary>
+        public bool BrokenGearsEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Chance that a fully devastated chunk gets one broken gear (default: 0.08 = about 1 chunk in 12).
+        /// Set it to 1.0 for a while to see what the gears look like.
+        /// </summary>
+        public double BrokenGearChancePerChunk { get; set; } = 0.08;
+
+        /// <summary>
         /// Interval in seconds between trader removal checks (default: 5.0).
         /// Lower values remove traders faster but use slightly more CPU.
         /// </summary>
