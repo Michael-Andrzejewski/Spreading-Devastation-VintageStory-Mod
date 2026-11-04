@@ -715,6 +715,10 @@ namespace SpreadingDevastation
         /// Use "effect/tempstab-low" for a less intense version.
         /// Use "effect/tempstab-drain" for the stability drain sound.
         /// For custom sounds, use just the filename and place in assets/spreadingdevastation/sounds/music/.
+        /// A full domain:path also works. The game's Devastation music by Lophi is game:music/devastation-baselayer,
+        /// game:music/devastation-bellsandrust, game:music/devastation-erelharrass and game:music/devastation-erelfight (the boss part).
+        /// Music files follow the game's music volume slider, and the game's own music stays quiet while one plays.
+        /// Separate several sounds with a vertical bar to cycle through them.
         /// </summary>
         public string MusicSoundFile { get; set; } = "effect/tempstab-verylow";
 

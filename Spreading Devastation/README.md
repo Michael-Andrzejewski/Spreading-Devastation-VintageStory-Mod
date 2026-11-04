@@ -134,7 +134,7 @@ The settings people ask about most:
 - `RiftWardProtectionRadius`, `RiftWardHealingEnabled`, `RiftWardTemporalStormShrinkEnabled`, `RiftWardTemporalStormShrinkFraction`: what wards protect and how storms weaken them.
 - `MetastasisThreshold`: blocks devastated before a source spawns a new one.
 - `AnimalInsanityEnabled`, `TraderRemovalEnabled`: what happens to animals and traders in devastated land.
-- `MusicSoundFile`, `MusicVolume`: the track played inside devastation. Any sound asset path works, so a custom track can be dropped in.
+- `MusicSoundFile`, `MusicVolume`: the track played inside devastation. A full path such as `game:music/devastation-erelfight` works, so you can pick the game's Devastation music by Lophi or a custom track. CONFIG.md lists the track names.
 
 Devastation only converts blocks in loaded chunks. Land far from every player pauses until someone comes back; spread does not continue "offscreen".
 
