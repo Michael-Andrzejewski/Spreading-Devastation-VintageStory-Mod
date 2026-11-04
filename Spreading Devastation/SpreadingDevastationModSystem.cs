@@ -127,6 +127,7 @@ namespace SpreadingDevastation
         // Temporal storm devastation tracking
         private double lastStormSpawnTime = 0; // Last game time when storm spawning occurred
         private bool wasStormActiveLastTick = false; // Track storm state transitions
+        private bool wardCacheBuiltDuringStorm = false; // Storm state when the protected chunk lists were last built
 
         // Terrain heights are read straight from the map chunk arrays through the fast reader
         // in SpreadingDevastationModSystem.Fast.cs (no per-lookup allocation, no cache to go stale)
@@ -3857,7 +3858,7 @@ namespace SpreadingDevastation
                     if (ward.Pos == null || !ward.CachedIsActive) continue;
 
                     // Use per-ward radius (mini rift wards have smaller radius)
-                    int radius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                    int radius = GetWardRadius(ward);
 
                     // Sample points along the circular edge of the protection radius
                     // Distribute particles evenly across all active wards
@@ -5284,11 +5285,42 @@ namespace SpreadingDevastation
         }
 
         /// <summary>
+        /// The fraction of its own radius a ward with a custom radius keeps right now.
+        /// 1 outside storms. Mini rift wards weaken in a storm like every other ward.
+        /// </summary>
+        private double GetRiftWardStormScale()
+        {
+            if (config.RiftWardTemporalStormShrinkEnabled && IsTemporalStormActive())
+            {
+                return 1.0 - Math.Clamp(config.RiftWardTemporalStormShrinkFraction, 0.0, 1.0);
+            }
+
+            return 1.0;
+        }
+
+        /// <summary>
+        /// Gets one ward's protection radius, accounting for temporal storm shrink.
+        /// </summary>
+        private int GetWardRadius(RiftWard ward)
+        {
+            return ward.GetEffectiveRadius(GetRiftWardProtectionRadius(), GetRiftWardStormScale());
+        }
+
+        /// <summary>
         /// Processes temporal storm devastation effects.
         /// During active temporal storms, spawns devastation at random positions around players.
         /// </summary>
         private void ProcessTemporalStormDevastation(float dt)
         {
+            // Ward radii change when a storm starts or ends, so the protected chunk lists must too.
+            // This check runs once per second, and the rebuild runs only at those two moments.
+            bool stormForWardCache = IsTemporalStormActive();
+            if (stormForWardCache != wardCacheBuiltDuringStorm)
+            {
+                wardCacheBuiltDuringStorm = stormForWardCache;
+                RebuildProtectedChunkCache();
+            }
+
             if (!config.TemporalStormEffectsEnabled || isPaused || sapi == null) return;
 
             bool isStormActive = IsTemporalStormActive();
@@ -7216,7 +7248,7 @@ namespace SpreadingDevastation
                     activeRiftWards.Add(newWard);
 
                     string wardType = isMini ? "Mini rift ward" : "Rift ward";
-                    int effectiveRadius = newWard.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                    int effectiveRadius = GetWardRadius(newWard);
                     sapi.Logger.Notification($"SpreadingDevastation: {wardType} placed at {blockSel.Position} (radius: {effectiveRadius})");
                     RebuildProtectedChunkCache();
                 }
@@ -7285,7 +7317,7 @@ namespace SpreadingDevastation
             if (ward != null)
             {
                 // Get the ward's protection radius before removing it
-                int wardRadius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                int wardRadius = GetWardRadius(ward);
                 BlockPos wardPos = ward.Pos.Copy();
 
                 activeRiftWards.Remove(ward);
@@ -7449,7 +7481,7 @@ namespace SpreadingDevastation
                 ward.ActivationWaveRadius++;
 
                 // Use per-ward radius (mini rift wards have smaller radius)
-                int maxRadius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                int maxRadius = GetWardRadius(ward);
 
                 // Check if wave is complete
                 if (ward.ActivationWaveRadius > maxRadius)
@@ -7869,7 +7901,7 @@ namespace SpreadingDevastation
                 if (ward.Pos == null || !ward.CachedIsActive) continue;
 
                 // Use per-ward radius (mini rift wards have smaller radius)
-                int wardRadius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                int wardRadius = GetWardRadius(ward);
 
                 // Determine the clean radius based on mode
                 int cleanRadius;
@@ -7960,7 +7992,7 @@ namespace SpreadingDevastation
         {
             int healedCount = 0;
             // Use per-ward radius (mini rift wards have smaller radius)
-            int maxRadius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+            int maxRadius = GetWardRadius(ward);
             int maxFailuresPerRadius = 100; // How many failed attempts before advancing radius
 
             // Calculate Y bounds for scanning - scan full column within protection sphere
@@ -8092,7 +8124,7 @@ namespace SpreadingDevastation
             int healedCount = 0;
             int maxAttempts = blocksToHeal * 10;
             // Use per-ward radius (mini rift wards have smaller radius)
-            int radius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+            int radius = GetWardRadius(ward);
 
             for (int attempt = 0; attempt < maxAttempts && healedCount < blocksToHeal; attempt++)
             {
@@ -8157,7 +8189,7 @@ namespace SpreadingDevastation
         {
             int healedCount = 0;
             // Use per-ward radius (mini rift wards have smaller radius)
-            int maxRadius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+            int maxRadius = GetWardRadius(ward);
 
             // CurrentCleanRadius tracks which spherical shell we're currently processing
             // ScanX, ScanY, ScanZ track position within that shell
@@ -8356,7 +8388,7 @@ namespace SpreadingDevastation
                 if (ward.Pos == null) continue;
 
                 // Use per-ward radius (mini rift wards have smaller radius)
-                int radius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                int radius = GetWardRadius(ward);
                 int radiusWithBuffer = radius + RIFT_WARD_PROTECTION_BUFFER;
                 int radiusSquared = radius * radius;
                 int radiusWithBufferSquared = radiusWithBuffer * radiusWithBuffer;
@@ -8429,7 +8461,7 @@ namespace SpreadingDevastation
                 return 0;
 
             // Use per-ward radius (mini rift wards have smaller radius)
-            int radius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+            int radius = GetWardRadius(ward);
             int radiusSquared = radius * radius;
 
             int removed = devastationSources.RemoveAll(source =>
@@ -8482,7 +8514,7 @@ namespace SpreadingDevastation
                 foreach (var ward in activeWards)
                 {
                     // Use per-ward radius (mini rift wards have smaller radius)
-                    int radius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                    int radius = GetWardRadius(ward);
                     int radiusSquared = radius * radius;
 
                     // Use horizontal distance only (X and Z, ignoring Y)
@@ -8673,7 +8705,7 @@ namespace SpreadingDevastation
                 return 0;
 
             // Use per-ward radius (mini rift wards have smaller radius)
-            int wardRadius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+            int wardRadius = GetWardRadius(ward);
 
             // Determine the effective radius based on mode
             string mode = GetEffectiveCleanMode();
@@ -8762,7 +8794,7 @@ namespace SpreadingDevastation
                 if (!ward.CachedIsActive || ward.Pos == null) continue;
 
                 // Use per-ward radius (mini rift wards have smaller radius)
-                int wardRadius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                int wardRadius = GetWardRadius(ward);
 
                 int radius;
                 if (mode == "raster")
@@ -8855,13 +8887,14 @@ namespace SpreadingDevastation
             // Detailed per-ward check using horizontal (2D) distance
             // Add buffer to prevent flickering at the edge (devastate/heal loop)
             int baseRadius = GetRiftWardProtectionRadius();
+            double stormScale = GetRiftWardStormScale();
             for (int i = 0; i < activeRiftWards.Count; i++)
             {
                 var ward = activeRiftWards[i];
                 if (ward.Pos == null) continue;
 
                 // Use per-ward radius (mini rift wards have smaller radius)
-                int radius = ward.GetEffectiveRadius(baseRadius);
+                int radius = ward.GetEffectiveRadius(baseRadius, stormScale);
                 int radiusPlusBuffer = radius + RIFT_WARD_PROTECTION_BUFFER;
                 int radiusSquared = radiusPlusBuffer * radiusPlusBuffer;
 
@@ -8952,7 +8985,7 @@ namespace SpreadingDevastation
                 int distanceSquared = dx * dx + dz * dz;
 
                 // Use per-ward radius (mini rift wards have smaller radius)
-                int wardRadius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                int wardRadius = GetWardRadius(ward);
 
                 // Determine the effective cleansed radius for this ward
                 int cleansedRadius;
@@ -9002,7 +9035,7 @@ namespace SpreadingDevastation
                 int distanceSquared = dx * dx + dz * dz;
 
                 // Use per-ward radius (mini rift wards have smaller radius)
-                int wardRadius = ward.GetEffectiveRadius(GetRiftWardProtectionRadius());
+                int wardRadius = GetWardRadius(ward);
 
                 // Determine the effective cleansed radius for this ward
                 int cleansedRadius;
