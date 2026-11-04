@@ -550,6 +550,8 @@ namespace SpreadingDevastation
 
             // Send immediate sync to players when they join (don't make them wait for periodic sync)
             api.Event.PlayerNowPlaying += OnPlayerJoin;
+            api.Event.PlayerDisconnect += player => wardsNearPlayer.Remove(player.PlayerUID);
+            api.Event.RegisterGameTickListener(ProcessRiftWardResync, 5000);
 
             // Save/load events
             api.Event.SaveGameLoaded += OnSaveGameLoading;
@@ -800,6 +802,73 @@ namespace SpreadingDevastation
                     {
                         sapi.Logger.Warning($"SpreadingDevastation: rift ward resync failed: {e.Message}");
                     }
+                }, delayMs);
+            }
+        }
+
+        private readonly Dictionary<string, HashSet<BlockPos>> wardsNearPlayer = new Dictionary<string, HashSet<BlockPos>>(); // Player uid to the wards near them at the last check
+
+        // The same base game bug shows up after a player walks away from a ward and comes back.
+        // A client drops chunks past its view distance while the server often keeps them, and
+        // walking back resends those chunks with no chunk load event on the server. So this
+        // watches each player's distance to each ward instead of listening for chunk loads.
+        // Tick listeners run on the main thread. Cost: players x wards distance checks every 5 s.
+        private void ProcessRiftWardResync(float dt)
+        {
+            if (!config.RiftWardResyncOnReturn || activeRiftWards == null || activeRiftWards.Count == 0) return;
+
+            var players = sapi.World.AllOnlinePlayers;
+            for (int i = 0; i < players.Length; i++)
+            {
+                var player = players[i] as IServerPlayer;
+                if (player?.Entity == null || player.ConnectionState != EnumClientState.Playing) continue;
+
+                // Near: well inside the chunks this client holds. Far: past them, so the client dropped the chunk.
+                int chunkRadius = Math.Min((int)Math.Ceiling(player.WorldData.LastApprovedViewDistance / (float)CHUNK_SIZE), sapi.Server.Config.MaxChunkRadius);
+                double nearDist = Math.Max(chunkRadius - 1, 1) * CHUNK_SIZE;
+                double farDist = (chunkRadius + 2) * CHUNK_SIZE;
+                var playerPos = player.Entity.Pos;
+
+                // A player seen for the first time has just joined, and RiftWardResyncOnJoin covers that.
+                bool firstLook = !wardsNearPlayer.TryGetValue(player.PlayerUID, out var near);
+                if (firstLook)
+                {
+                    near = new HashSet<BlockPos>();
+                    wardsNearPlayer[player.PlayerUID] = near;
+                }
+
+                for (int w = 0; w < activeRiftWards.Count; w++)
+                {
+                    BlockPos pos = activeRiftWards[w].Pos;
+                    if (pos == null) continue;
+
+                    double dx = pos.X - playerPos.X;
+                    double dz = pos.Z - playerPos.Z;
+                    double distSq = dx * dx + dz * dz;
+
+                    if (distSq > farDist * farDist)
+                    {
+                        near.Remove(pos);
+                    }
+                    else if (distSq <= nearDist * nearDist && near.Add(pos) && !firstLook)
+                    {
+                        ScheduleRiftWardResend(pos);
+                    }
+                }
+            }
+        }
+
+        // Two tries, because the chunk may take a while to reach the client.
+        private void ScheduleRiftWardResend(BlockPos pos)
+        {
+            foreach (int delayMs in new[] { 8000, 25000 })
+            {
+                sapi.Event.RegisterCallback(dt =>
+                {
+                    var acc = sapi.World.BlockAccessor;
+                    if (acc.GetChunkAtBlockPos(pos) == null) return;
+                    acc.MarkBlockDirty(pos);
+                    acc.MarkBlockEntityDirty(pos);
                 }, delayMs);
             }
         }

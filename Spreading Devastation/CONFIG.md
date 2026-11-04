@@ -44,6 +44,7 @@ Generated from the source comments by `tools/gen_config_doc.py`; do not edit by 
 | `ChunkEdgeBleedChance` | double | `0.3` | Chance (0.0-1.0) for each edge block to bleed into the adjacent chunk (default: 0.3 = 30%). Lower values create more sparse, irregular borders. |
 | **Rift Ward Settings** | | | |
 | `RiftWardResyncOnJoin` | bool | `true` | Re-send nearby rift ward blocks to a player a few seconds after they join (default: true). Works around the base game sometimes showing a ward as invisible and inactive to a freshly logged-in player until they right-click it. |
+| `RiftWardResyncOnReturn` | bool | `true` | Re-send a rift ward to players a few seconds after a player walks away from it and comes back (default: true). Works around the same base game bug as RiftWardResyncOnJoin. |
 | `RiftWardProtectionRadius` | int | `128` | Protection radius in blocks for rift wards (default: 128). Rift wards prevent devastation from spreading within this radius. |
 | `RiftWardHealingRate` | double | `10.0` | Base healing rate in blocks per second for rift wards (default: 10.0). This is multiplied by the rift ward speed multiplier. |
 | `RiftWardSpeedMultiplier` | double | `-1` | Speed multiplier for rift ward healing (default: -1 = use global SpeedMultiplier). Set to a positive value to use a custom speed independent of global devastation speed. |
