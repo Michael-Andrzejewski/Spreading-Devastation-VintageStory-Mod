@@ -152,6 +152,16 @@ Feel free to modify and redistribute.
 
 ## Changelog
 
+### 1.7.0
+
+- Bushes, narrow leaves, vines, bamboo, fern trees, saplings, herbs, cacti and pumpkins from game 1.22 now devastate.
+- `MusicSoundFile` can play the game's Devastation music, for example `game:music/devastation-erelfight`. The default is unchanged.
+- Temporal storms now shrink mini rift wards too, and the protected chunk list updates when a storm starts and ends.
+- Rift wards are re-sent when a player walks back to them, a workaround for the game's invisible ward bug (`RiftWardResyncOnReturn`).
+- New `InitialSpawnRequiredStoryFlag` can make the initial spawn wait for a story flag, such as `gavelens`. Off by default.
+- The game's broken gears now appear on fully devastated chunks (`BrokenGearsEnabled`, `BrokenGearChancePerChunk`).
+- The handbook and README no longer say temporal rifts spread devastation.
+
 ### 1.6.0
 
 - New slow-start settings: `InitialSpawnMinDistanceFromSpawn` keeps the initial spawn away from the world spawn, and `SpeedRampDays` plus `SpeedRampStartFraction` ramp the spread speed up over time.
