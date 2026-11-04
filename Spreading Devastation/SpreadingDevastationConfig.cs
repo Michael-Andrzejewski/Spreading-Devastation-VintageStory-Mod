@@ -271,6 +271,12 @@ namespace SpreadingDevastation
         public bool RiftWardResyncOnJoin { get; set; } = true;
 
         /// <summary>
+        /// Re-send a rift ward to players a few seconds after a player walks away from it and
+        /// comes back (default: true). Works around the same base game bug as RiftWardResyncOnJoin.
+        /// </summary>
+        public bool RiftWardResyncOnReturn { get; set; } = true;
+
+        /// <summary>
         /// Protection radius in blocks for rift wards (default: 128).
         /// Rift wards prevent devastation from spreading within this radius.
         /// </summary>
