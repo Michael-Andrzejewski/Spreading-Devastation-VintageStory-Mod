@@ -1224,7 +1224,7 @@ namespace SpreadingDevastation
 
             string playerName = byPlayer?.PlayerName ?? "Someone";
             sapi.BroadcastMessageToAllGroups(
-                $"{playerName} has shattered the core of the Great Machine. A deep shudder rolls across the land, and the devastation falls still.",
+                $"{playerName} has destroyed the core of the Great Machine. The ground trembles, and the spreading devastation stops for good.",
                 EnumChatType.Notification);
             sapi.World.PlaySoundAt(new AssetLocation("game:sounds/effect/deepbell"),
                 pos.X + 0.5, pos.Y + 0.5, pos.Z + 0.5, null, false, 96f, 1f);
@@ -7740,7 +7740,7 @@ namespace SpreadingDevastation
                 // If ward just became active (transitioning from inactive to active)
                 if (isActive && !wasActive)
                 {
-                    BroadcastMessage($"Rift ward at {ward.Pos} is now ACTIVE and protecting!");
+                    BroadcastMessage($"The rift ward at {ward.Pos} is now active and protecting the surrounding area.");
 
                     // Remove devastation sources
                     int removedSources = RemoveSourcesInRiftWardRadius(ward);
@@ -7975,7 +7975,7 @@ namespace SpreadingDevastation
                     // Detect transition from inactive to active and trigger activation wave
                     if (ward.CachedIsActive && !wasActive && !ward.ActivationWaveInProgress)
                     {
-                        BroadcastMessage($"Rift ward at {ward.Pos} is now ACTIVE and protecting!");
+                        BroadcastMessage($"The rift ward at {ward.Pos} is now active and protecting the surrounding area.");
 
                         // Remove devastation sources
                         int removedSources = RemoveSourcesInRiftWardRadius(ward);
